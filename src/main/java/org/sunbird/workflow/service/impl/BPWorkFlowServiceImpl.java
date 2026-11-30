@@ -16,11 +16,13 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.io.ByteArrayResource;
+import org.springframework.dao.DataAccessException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.TransactionException;
 
 import org.springframework.util.ObjectUtils;
 import org.springframework.web.multipart.MultipartFile;
@@ -36,6 +38,7 @@ import org.sunbird.workflow.producer.Producer;
 import org.sunbird.workflow.service.BPWorkFlowService;
 import org.sunbird.workflow.service.ContentReadService;
 import org.sunbird.workflow.service.Workflowservice;
+import org.sunbird.workflow.utils.AccessTokenValidator;
 import org.sunbird.workflow.utils.CassandraOperation;
 import org.sunbird.workflow.utils.ElasticsearchServiceManager;
 import org.sunbird.workflow.utils.UserUtil;
@@ -58,6 +61,7 @@ public class BPWorkFlowServiceImpl implements BPWorkFlowService {
     private final RequestServiceImpl requestServiceImpl;
     private final Configuration configuration;
     private final WfStatusRepo wfStatusRepo;
+    private final AccessTokenValidator accessTokenValidator;
     private final ObjectMapper mapper;
     private final Producer producer;
     private final ContentReadService contentReadService;
@@ -66,13 +70,14 @@ public class BPWorkFlowServiceImpl implements BPWorkFlowService {
 
     public BPWorkFlowServiceImpl(@Qualifier("workflowServiceImpl") Workflowservice workflowService,
             CassandraOperation cassandraOperation, RequestServiceImpl requestServiceImpl, Configuration configuration,
-            WfStatusRepo wfStatusRepo, ObjectMapper mapper, Producer producer, ContentReadService contentReadService,
-            UserUtil userUtils, ElasticsearchServiceManager elasticsearchServiceManager) {
+            WfStatusRepo wfStatusRepo, AccessTokenValidator accessTokenValidator, ObjectMapper mapper, Producer producer,
+            ContentReadService contentReadService, UserUtil userUtils, ElasticsearchServiceManager elasticsearchServiceManager) {
         this.workflowService = workflowService;
         this.cassandraOperation = cassandraOperation;
         this.requestServiceImpl = requestServiceImpl;
         this.configuration = configuration;
         this.wfStatusRepo = wfStatusRepo;
+        this.accessTokenValidator = accessTokenValidator;
         this.mapper = mapper;
         this.producer = producer;
         this.contentReadService = contentReadService;
@@ -615,6 +620,7 @@ public class BPWorkFlowServiceImpl implements BPWorkFlowService {
         }
         applicationStatus.setDeptName(wfRequest.getDeptName());
         applicationStatus.setComment(wfRequest.getComment());
+        applicationStatus.setContentId(wfRequest.getCourseId());
         wfRequest.setWfId(wfId);
         wfStatusRepo.save(applicationStatus);
 
@@ -1713,7 +1719,7 @@ public class BPWorkFlowServiceImpl implements BPWorkFlowService {
         return false;
     }
 
-    private List<HashMap<String, Object>> buildUpdateFieldValuesWithFirstName(String userId) {
+    List<HashMap<String, Object>> buildUpdateFieldValuesWithFirstName(String userId) {
         HashMap<String, Object> toValue = new HashMap<>();
         HashMap<String, Object> updateField = new HashMap<>();
         String firstName = getFirstName(userId);
@@ -1743,6 +1749,7 @@ public class BPWorkFlowServiceImpl implements BPWorkFlowService {
             logger.warn("Failed to serialize updateFieldValues", e);
         }
         entity.setComment("Auto-approved via nomination wrapper (PC final)");
+        entity.setContentId(wfRequest.getCourseId());
 
         return wfStatusRepo.save(entity);
     }
@@ -1852,10 +1859,10 @@ public class BPWorkFlowServiceImpl implements BPWorkFlowService {
     @SuppressWarnings("unchecked")
     private String findRoleFromOrg(Map<String, Object> org) {
         List<String> roles = (List<String>) org.get(Constants.ROLES);
-        if (roles == null) {
+        if (CollectionUtils.isEmpty(roles)) {
             return null;
         }
-        if (roles.contains(Constants.PROGRAM_COORDINATOR)) {
+        if (roles.contains(Constants.PROGRAM_COORDINATOR) || roles.contains(Constants.BP_PROGRAM_TRAINER)) {
             return Constants.PC;
         }
         if (roles.contains(Constants.MDO_ADMIN) || roles.contains(Constants.MDO_LEADER)) {
@@ -1933,6 +1940,36 @@ public class BPWorkFlowServiceImpl implements BPWorkFlowService {
         logger.info("courseIds in orgEligibilityIndex -> {}", courseIds);
         return !CollectionUtils.isEmpty(courseIds)
                 && courseIds.contains(courseId);
+    }
+
+    @Override
+    public Response getWorkflowDetailsByContentId(String contentId, String serviceName, String userAuthToken) {
+        Response response = new Response();
+        String userId = accessTokenValidator.fetchUserIdFromAccessToken(userAuthToken);
+        if (StringUtils.isBlank(userId)) {
+            return errorResponse(Constants.INVALID_USER_TOKEN, HttpStatus.BAD_REQUEST);
+        }
+        if (StringUtils.isBlank(contentId)) {
+            return errorResponse(Constants.CONTENT_ID_MANDATORY, HttpStatus.BAD_REQUEST);
+        }
+        List<String> serviceNames = new ArrayList<>();
+        if (StringUtils.isBlank(serviceName) || Constants.BLENDED_PROGRAM_SERVICE_NAME.equalsIgnoreCase(serviceName)) {
+            serviceNames.addAll(configuration.getBpWorkflowServiceNames());
+        } else {
+            serviceNames.add(serviceName);
+        }
+        List<WfStatusEntity> wfStatusEntities;
+        try {
+            wfStatusEntities = wfStatusRepo.findByContentIdAndUserIdAndServiceNames(
+                    contentId, userId, serviceNames);
+        } catch (DataAccessException | TransactionException e) {
+            logger.error("Failed to fetch workflow details for contentId: {}, userId: {}", contentId, userId, e);
+            return errorResponse(Constants.WORKFLOW_DETAILS_FETCH_ERROR, HttpStatus.INTERNAL_SERVER_ERROR);
+        }
+        response.put(Constants.MESSAGE, Constants.SUCCESSFUL);
+        response.put(Constants.DATA, wfStatusEntities);
+        response.put(Constants.STATUS, HttpStatus.OK);
+        return response;
     }
 
 }

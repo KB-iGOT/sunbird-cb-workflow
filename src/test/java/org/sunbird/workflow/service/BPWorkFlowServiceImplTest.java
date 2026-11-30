@@ -27,6 +27,7 @@ import org.sunbird.workflow.postgres.repo.WfStatusRepo;
 import org.sunbird.workflow.producer.Producer;
 import org.sunbird.workflow.service.impl.BPWorkFlowServiceImpl;
 import org.sunbird.workflow.service.impl.RequestServiceImpl;
+import org.sunbird.workflow.utils.AccessTokenValidator;
 import org.sunbird.workflow.utils.CassandraOperation;
 import org.sunbird.workflow.utils.UserUtil;
 
@@ -52,6 +53,9 @@ class BPWorkFlowServiceImplTest {
 
     @Mock
     private WfStatusRepo wfStatusRepo;
+
+    @Mock
+    private AccessTokenValidator accessTokenValidator;
 
     @Spy
     private Logger logger = LoggerFactory.getLogger(BPWorkFlowServiceImplTest.class);
@@ -126,8 +130,8 @@ class BPWorkFlowServiceImplTest {
     void testGenerateUserApprovalCsv_IOException() throws Exception {
         SearchCriteria criteria = new SearchCriteria();
         BPWorkFlowServiceImpl spyService = Mockito.spy(new BPWorkFlowServiceImpl(workflowservice, cassandraOperation,
-                requestServiceImpl, configuration, wfStatusRepo, mapper, producer, contentReadService, userUtils,
-                elasticsearchServiceManager));
+                requestServiceImpl, configuration, wfStatusRepo, accessTokenValidator, mapper, producer, contentReadService,
+                userUtils, elasticsearchServiceManager));
 
         Map<String, Object> userInfo = Map.of("email", "test@example.com", "firstName", "John");
         WfStatusEntity wf1 = new WfStatusEntity();
@@ -2239,6 +2243,270 @@ class BPWorkFlowServiceImplTest {
 
         assertEquals(HttpStatus.NOT_FOUND, response.getStatusCode());
         assertTrue(new String(response.getBody().getByteArray()).contains("No data found"));
+    }
+
+    @Test
+    void extractUserRole_shouldReturnPC_whenProgramCoordinatorRole() throws Exception {
+        Map<String, Object> profile = new HashMap<>();
+        Map<String, Object> orgMap = new HashMap<>();
+        orgMap.put(Constants.ROLES, List.of(Constants.PROGRAM_COORDINATOR));
+        profile.put(Constants.ORGANISATIONS, List.of(orgMap));
+
+        Method method = BPWorkFlowServiceImpl.class.getDeclaredMethod("extractUserRole", Map.class);
+        method.setAccessible(true);
+        String role = (String) method.invoke(bpWorkFlowService, profile);
+
+        assertEquals(Constants.PC, role);
+    }
+
+    @Test
+    void extractUserRole_shouldReturnPC_whenBpProgramTrainerRole() throws Exception {
+        Map<String, Object> profile = new HashMap<>();
+        Map<String, Object> orgMap = new HashMap<>();
+        orgMap.put(Constants.ROLES, List.of(Constants.BP_PROGRAM_TRAINER));
+        profile.put(Constants.ORGANISATIONS, List.of(orgMap));
+
+        Method method = BPWorkFlowServiceImpl.class.getDeclaredMethod("extractUserRole", Map.class);
+        method.setAccessible(true);
+        String role = (String) method.invoke(bpWorkFlowService, profile);
+
+        assertEquals(Constants.PC, role);
+    }
+
+    @Test
+    void extractUserRole_shouldReturnSelf_whenNeitherCoordinatorNorTrainerNorAdminRole() throws Exception {
+        Map<String, Object> profile = new HashMap<>();
+        Map<String, Object> orgMap = new HashMap<>();
+        orgMap.put(Constants.ROLES, List.of("SOME_OTHER_ROLE"));
+        profile.put(Constants.ORGANISATIONS, List.of(orgMap));
+
+        Method method = BPWorkFlowServiceImpl.class.getDeclaredMethod("extractUserRole", Map.class);
+        method.setAccessible(true);
+        String role = (String) method.invoke(bpWorkFlowService, profile);
+
+        assertEquals(Constants.SELF, role);
+    }
+
+    @Test
+    void extractUserRole_shouldReturnMDO_whenMdoAdminRole() throws Exception {
+        Map<String, Object> profile = new HashMap<>();
+        Map<String, Object> orgMap = new HashMap<>();
+        orgMap.put(Constants.ROLES, List.of(Constants.MDO_ADMIN));
+        profile.put(Constants.ORGANISATIONS, List.of(orgMap));
+
+        Method method = BPWorkFlowServiceImpl.class.getDeclaredMethod("extractUserRole", Map.class);
+        method.setAccessible(true);
+        String role = (String) method.invoke(bpWorkFlowService, profile);
+
+        assertEquals(Constants.MDO, role);
+    }
+
+    @Test
+    void extractUserRole_shouldReturnMDO_whenMdoLeaderRole() throws Exception {
+        Map<String, Object> profile = new HashMap<>();
+        Map<String, Object> orgMap = new HashMap<>();
+        orgMap.put(Constants.ROLES, List.of(Constants.MDO_LEADER));
+        profile.put(Constants.ORGANISATIONS, List.of(orgMap));
+
+        Method method = BPWorkFlowServiceImpl.class.getDeclaredMethod("extractUserRole", Map.class);
+        method.setAccessible(true);
+        String role = (String) method.invoke(bpWorkFlowService, profile);
+
+        assertEquals(Constants.MDO, role);
+    }
+
+    @Test
+    void extractUserRole_shouldReturnSelf_whenOrgRolesIsNullOrEmpty() throws Exception {
+        Map<String, Object> profile = new HashMap<>();
+        Map<String, Object> orgWithNullRoles = new HashMap<>();
+        orgWithNullRoles.put(Constants.ROLES, null);
+        Map<String, Object> orgWithEmptyRoles = new HashMap<>();
+        orgWithEmptyRoles.put(Constants.ROLES, Collections.emptyList());
+        profile.put(Constants.ORGANISATIONS, List.of(orgWithNullRoles, orgWithEmptyRoles));
+
+        Method method = BPWorkFlowServiceImpl.class.getDeclaredMethod("extractUserRole", Map.class);
+        method.setAccessible(true);
+        String role = (String) method.invoke(bpWorkFlowService, profile);
+
+        assertEquals(Constants.SELF, role);
+    }
+
+    @Test
+    void extractUserRole_shouldReturnSelf_whenOrganisationsIsMalformed() throws Exception {
+        Map<String, Object> profile = new HashMap<>();
+        // Not a List -> triggers a ClassCastException inside the try block, caught and logged,
+        // falling back to SELF instead of propagating.
+        profile.put(Constants.ORGANISATIONS, "not-a-list");
+
+        Method method = BPWorkFlowServiceImpl.class.getDeclaredMethod("extractUserRole", Map.class);
+        method.setAccessible(true);
+        String role = (String) method.invoke(bpWorkFlowService, profile);
+
+        assertEquals(Constants.SELF, role);
+    }
+
+    private static final String DETAILS_CONTENT_ID = "do_details_123";
+    private static final String DETAILS_TOKEN = "details-token";
+    private static final String DETAILS_USER_ID = "details-user-1";
+    private static final List<String> DETAILS_SERVICE_NAMES =
+            Arrays.asList(Constants.BLENDED_PROGRAM_SERVICE_NAME, Constants.ONE_STEP_MDO_APPROVAL);
+
+    @Test
+    void getWorkflowDetailsByContentId_returnsUserRecordsForContentLatestFirst() {
+        WfStatusEntity latest = new WfStatusEntity();
+        latest.setContentId(DETAILS_CONTENT_ID);
+        WfStatusEntity older = new WfStatusEntity();
+        older.setContentId(DETAILS_CONTENT_ID);
+        List<WfStatusEntity> records = Arrays.asList(latest, older);
+        when(accessTokenValidator.fetchUserIdFromAccessToken(DETAILS_TOKEN)).thenReturn(DETAILS_USER_ID);
+        when(configuration.getBpWorkflowServiceNames()).thenReturn(DETAILS_SERVICE_NAMES);
+        when(wfStatusRepo.findByContentIdAndUserIdAndServiceNames(DETAILS_CONTENT_ID, DETAILS_USER_ID, DETAILS_SERVICE_NAMES))
+                .thenReturn(records);
+
+        Response response = bpWorkFlowService.getWorkflowDetailsByContentId(DETAILS_CONTENT_ID, null, DETAILS_TOKEN);
+
+        assertEquals(HttpStatus.OK, response.get(Constants.STATUS));
+        assertEquals(Constants.SUCCESSFUL, response.get(Constants.MESSAGE));
+        assertEquals(records, response.get(Constants.DATA));
+    }
+
+    @Test
+    void getWorkflowDetailsByContentId_returnsEmptyDataWhenNoWorkflow() {
+        when(accessTokenValidator.fetchUserIdFromAccessToken(DETAILS_TOKEN)).thenReturn(DETAILS_USER_ID);
+        when(configuration.getBpWorkflowServiceNames()).thenReturn(DETAILS_SERVICE_NAMES);
+        when(wfStatusRepo.findByContentIdAndUserIdAndServiceNames(DETAILS_CONTENT_ID, DETAILS_USER_ID, DETAILS_SERVICE_NAMES))
+                .thenReturn(new ArrayList<>());
+
+        Response response = bpWorkFlowService.getWorkflowDetailsByContentId(DETAILS_CONTENT_ID, null, DETAILS_TOKEN);
+
+        assertEquals(HttpStatus.OK, response.get(Constants.STATUS));
+        assertTrue(((List<?>) response.get(Constants.DATA)).isEmpty());
+    }
+
+    @Test
+    void getWorkflowDetailsByContentId_blendedProgramServiceNameUsesConfiguredList() {
+        when(accessTokenValidator.fetchUserIdFromAccessToken(DETAILS_TOKEN)).thenReturn(DETAILS_USER_ID);
+        when(configuration.getBpWorkflowServiceNames()).thenReturn(DETAILS_SERVICE_NAMES);
+        when(wfStatusRepo.findByContentIdAndUserIdAndServiceNames(DETAILS_CONTENT_ID, DETAILS_USER_ID, DETAILS_SERVICE_NAMES))
+                .thenReturn(new ArrayList<>());
+
+        Response response = bpWorkFlowService.getWorkflowDetailsByContentId(
+                DETAILS_CONTENT_ID, "BlendedProgram", DETAILS_TOKEN);
+
+        assertEquals(HttpStatus.OK, response.get(Constants.STATUS));
+        verify(wfStatusRepo).findByContentIdAndUserIdAndServiceNames(DETAILS_CONTENT_ID, DETAILS_USER_ID, DETAILS_SERVICE_NAMES);
+    }
+
+    @Test
+    void getWorkflowDetailsByContentId_otherServiceNameIsUsedAsIs() {
+        List<String> expected = Collections.singletonList(Constants.ONE_STEP_PC_APPROVAL);
+        when(accessTokenValidator.fetchUserIdFromAccessToken(DETAILS_TOKEN)).thenReturn(DETAILS_USER_ID);
+        when(wfStatusRepo.findByContentIdAndUserIdAndServiceNames(DETAILS_CONTENT_ID, DETAILS_USER_ID, expected))
+                .thenReturn(new ArrayList<>());
+
+        Response response = bpWorkFlowService.getWorkflowDetailsByContentId(
+                DETAILS_CONTENT_ID, Constants.ONE_STEP_PC_APPROVAL, DETAILS_TOKEN);
+
+        assertEquals(HttpStatus.OK, response.get(Constants.STATUS));
+        verify(configuration, never()).getBpWorkflowServiceNames();
+    }
+
+    @Test
+    void getWorkflowDetailsByContentId_invalidTokenReturnsBadRequest() {
+        when(accessTokenValidator.fetchUserIdFromAccessToken(DETAILS_TOKEN)).thenReturn(null);
+
+        Response response = bpWorkFlowService.getWorkflowDetailsByContentId(DETAILS_CONTENT_ID, null, DETAILS_TOKEN);
+
+        assertEquals(HttpStatus.BAD_REQUEST, response.get(Constants.STATUS));
+        assertEquals(Constants.INVALID_USER_TOKEN, response.get(Constants.ERROR_MESSAGE));
+        verifyNoInteractions(wfStatusRepo);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", "  "})
+    void getWorkflowDetailsByContentId_blankContentIdReturnsBadRequest(String contentId) {
+        when(accessTokenValidator.fetchUserIdFromAccessToken(DETAILS_TOKEN)).thenReturn(DETAILS_USER_ID);
+
+        Response response = bpWorkFlowService.getWorkflowDetailsByContentId(contentId, null, DETAILS_TOKEN);
+
+        assertEquals(HttpStatus.BAD_REQUEST, response.get(Constants.STATUS));
+        assertEquals(Constants.CONTENT_ID_MANDATORY, response.get(Constants.ERROR_MESSAGE));
+        verifyNoInteractions(wfStatusRepo);
+    }
+
+    @Test
+    void getWorkflowDetailsByContentId_nullContentIdReturnsBadRequest() {
+        when(accessTokenValidator.fetchUserIdFromAccessToken(DETAILS_TOKEN)).thenReturn(DETAILS_USER_ID);
+
+        Response response = bpWorkFlowService.getWorkflowDetailsByContentId(null, null, DETAILS_TOKEN);
+
+        assertEquals(HttpStatus.BAD_REQUEST, response.get(Constants.STATUS));
+        verifyNoInteractions(wfStatusRepo);
+    }
+
+    @Test
+    void getWorkflowDetailsByContentId_databaseErrorReturnsInternalServerError() {
+        when(accessTokenValidator.fetchUserIdFromAccessToken(DETAILS_TOKEN)).thenReturn(DETAILS_USER_ID);
+        when(configuration.getBpWorkflowServiceNames()).thenReturn(DETAILS_SERVICE_NAMES);
+        when(wfStatusRepo.findByContentIdAndUserIdAndServiceNames(anyString(), anyString(), anyList()))
+                .thenThrow(new org.springframework.dao.DataAccessResourceFailureException("db down"));
+
+        Response response = bpWorkFlowService.getWorkflowDetailsByContentId(DETAILS_CONTENT_ID, null, DETAILS_TOKEN);
+
+        assertEquals(HttpStatus.INTERNAL_SERVER_ERROR, response.get(Constants.STATUS));
+        assertEquals(Constants.WORKFLOW_DETAILS_FETCH_ERROR, response.get(Constants.ERROR_MESSAGE));
+    }
+
+    @Test
+    void getWorkflowDetailsByContentId_connectionFailureReturnsInternalServerError() {
+        when(accessTokenValidator.fetchUserIdFromAccessToken(DETAILS_TOKEN)).thenReturn(DETAILS_USER_ID);
+        when(configuration.getBpWorkflowServiceNames()).thenReturn(DETAILS_SERVICE_NAMES);
+        when(wfStatusRepo.findByContentIdAndUserIdAndServiceNames(anyString(), anyString(), anyList()))
+                .thenThrow(new org.springframework.transaction.CannotCreateTransactionException("no connection"));
+
+        Response response = bpWorkFlowService.getWorkflowDetailsByContentId(DETAILS_CONTENT_ID, null, DETAILS_TOKEN);
+
+        assertEquals(HttpStatus.INTERNAL_SERVER_ERROR, response.get(Constants.STATUS));
+        assertEquals(Constants.WORKFLOW_DETAILS_FETCH_ERROR, response.get(Constants.ERROR_MESSAGE));
+    }
+
+    @Test
+    void saveEnrollUserIntoWfStatus_storesCourseIdAsContentId() {
+        WfRequest request = getRequest();
+        ArgumentCaptor<WfStatusEntity> captor = ArgumentCaptor.forClass(WfStatusEntity.class);
+
+        ReflectionTestUtils.invokeMethod(bpWorkFlowService, "saveEnrollUserIntoWfStatus", "rootOrg", "org", request);
+
+        verify(wfStatusRepo).save(captor.capture());
+        assertEquals(request.getCourseId(), captor.getValue().getContentId());
+        assertEquals(request.getApplicationId(), captor.getValue().getApplicationId());
+    }
+
+    @Test
+    void saveAdminEnrollUserIntoWfStatus_storesCourseIdAsContentId() {
+        WfRequest request = getRequest();
+        request.setServiceName(Constants.BLENDED_PROGRAM_SERVICE_NAME);
+        ArgumentCaptor<WfStatusEntity> captor = ArgumentCaptor.forClass(WfStatusEntity.class);
+
+        ReflectionTestUtils.invokeMethod(bpWorkFlowService, "saveAdminEnrollUserIntoWfStatus", "rootOrg", "org", request);
+
+        verify(wfStatusRepo).save(captor.capture());
+        assertEquals(request.getCourseId(), captor.getValue().getContentId());
+        assertEquals(Constants.BLENDED_PROGRAM_SERVICE_NAME, captor.getValue().getServiceName());
+    }
+
+    @Test
+    void persistApprovedStateDirectly_storesCourseIdAsContentId() {
+        WfRequest request = getRequest();
+        request.setServiceName(Constants.BLENDED_PROGRAM_SERVICE_NAME);
+        ArgumentCaptor<WfStatusEntity> captor = ArgumentCaptor.forClass(WfStatusEntity.class);
+        when(wfStatusRepo.save(any(WfStatusEntity.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        ReflectionTestUtils.invokeMethod(bpWorkFlowService, "persistApprovedStateDirectly", request, "rootOrg", "org");
+
+        verify(wfStatusRepo).save(captor.capture());
+        assertEquals(request.getCourseId(), captor.getValue().getContentId());
+        assertEquals(Constants.APPROVED, captor.getValue().getCurrentStatus());
     }
 
 }

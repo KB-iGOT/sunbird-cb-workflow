@@ -263,4 +263,22 @@ class ConfigurationTest {
         assertEquals("UTC", config.getSunbirdTimeZone());
     }
 
+    @Test
+    void testKarmaPointsConfiguration() {
+        config.setKarmaPointsUnifiedEventTopic("dev.karma.points.unified.v2.event");
+        assertEquals("dev.karma.points.unified.v2.event", config.getKarmaPointsUnifiedEventTopic());
+
+        config.setKarmaPointsEventVersion(2);
+        assertEquals(2, config.getKarmaPointsEventVersion());
+    }
+
+    @Test
+    void testBpWorkflowServiceNames() {
+        config.setBpWorkflowServiceNames("blendedprogram,oneStepMDOApproval");
+        assertEquals(List.of("blendedprogram", "oneStepMDOApproval"), config.getBpWorkflowServiceNames());
+
+        config.setBpWorkflowServiceNames("blendedprogram");
+        assertEquals(List.of("blendedprogram"), config.getBpWorkflowServiceNames());
+    }
+
 }

@@ -20,6 +20,7 @@ import org.sunbird.workflow.postgres.repo.WfStatusRepo;
 import org.sunbird.workflow.producer.Producer;
 import org.sunbird.workflow.service.ContentReadService;
 import org.sunbird.workflow.service.Workflowservice;
+import org.sunbird.workflow.utils.AccessTokenValidator;
 import org.sunbird.workflow.utils.CassandraOperation;
 import org.sunbird.workflow.utils.ElasticsearchServiceManager;
 import org.sunbird.workflow.utils.UserUtil;
@@ -65,8 +66,8 @@ class BPWorkFlowServiceImplPrivateMethodTest {
     private static BPWorkFlowServiceImpl newBPWorkFlowServiceImpl() {
         return new BPWorkFlowServiceImpl(mock(Workflowservice.class), mock(CassandraOperation.class),
                 mock(RequestServiceImpl.class), mock(Configuration.class), mock(WfStatusRepo.class),
-                new ObjectMapper(), mock(Producer.class), mock(ContentReadService.class), mock(UserUtil.class),
-                mock(ElasticsearchServiceManager.class));
+                mock(AccessTokenValidator.class), new ObjectMapper(), mock(Producer.class),
+                mock(ContentReadService.class), mock(UserUtil.class), mock(ElasticsearchServiceManager.class));
     }
 
     private String invokeProcessApprovalStatus(Response response, String wfId) throws Exception {

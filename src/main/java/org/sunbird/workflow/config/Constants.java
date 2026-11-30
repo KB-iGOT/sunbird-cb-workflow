@@ -194,6 +194,7 @@ public class Constants {
 	public static final String SEND_FOR_MDO_APPROVAL = "SEND_FOR_MDO_APPROVAL";
 	public static final String SEND_FOR_PC_APPROVAL = "SEND_FOR_PC_APPROVAL";
 	public static final String PROGRAM_COORDINATOR = "PROGRAM_COORDINATOR";
+	public static final String BP_PROGRAM_TRAINER = "BP_PROGRAM_TRAINER";
 	public static final String TEMPLATE = "template";
 	public static final String TABLE_EMAIL_TEMPLATE = "email_template";
 	public static final String MISSING_APPLICATION_IDS_ERROR_MESSAGE = "Application Ids are missing in the request";
@@ -359,6 +360,10 @@ public class Constants {
 	public static final String WITHDRAWN = "WITHDRAWN";
 	public static final String WORKFLOW_REQUESTS = "workflowRequests";
 	public static final String SERVICE_NAME = "serviceName";
+	public static final String CONTENT_ID = "contentId";
+	public static final String INVALID_USER_TOKEN = "Invalid User Token";
+	public static final String CONTENT_ID_MANDATORY = "contentId is mandatory";
+	public static final String WORKFLOW_DETAILS_FETCH_ERROR = "Failed to fetch workflow details";
 	public static final String QUERY = "query";
 	public static final String LIMIT = "limit";
 	public static final String OFFSET = "offset";
@@ -515,4 +520,14 @@ public class Constants {
 	public static final String INVALID_ACCESS_TOKEN_ERROR = "Invalid access token.";
 	public static final String YES ="Yes";
 	public static final String QR_ENROLLMENT_SUCCESS_MESSAGE = "You are successfully enrolled into the program";
+	public static final String EVENT_TYPE = "eventType";
+	public static final String EDATA = "edata";
+	public static final String VERSION = "version";
+	public static final String EVENT_TYPE_VERIFIED_PROFILE = "VERIFIED_PROFILE";
+	public static final String WORKFLOW_APPROVAL_EVENT_TYPE = "WorkflowApprovalEventV1";
+	public static final String WORKFLOW_SOURCE_SERVICE = "sunbird-cb-workflow";
+	public static final String APPROVAL_TYPE_DESIGNATION = "DESIGNATION";
+	public static final String APPROVAL_TYPE_ORGANIZATION = "ORGANIZATION";
+	public static final String ENTRY_TYPE_PREVIOUS = "PREVIOUS";
+	public static final String ENTRY_TYPE_CURRENT = "CURRENT";
 }
