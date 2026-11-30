@@ -28,7 +28,6 @@ import org.sunbird.workflow.producer.Producer;
 import org.sunbird.workflow.service.ServiceHistoryApprovalEventService;
 import org.sunbird.workflow.service.UserProfileWfService;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.gson.Gson;
 
@@ -111,7 +110,7 @@ public class UserProfileWfServiceImpl implements UserProfileWfService {
 
 			String previousProfileStatus = profileDetails == null ? null
 					: (String) profileDetails.get(Constants.PROFILE_STATUS);
-			Map<String, Object> updateRequest = updateRequestWithWF(wfRequest.getApplicationId(), wfRequest.getUpdateFieldValues(), profileDetails);
+			Map<String, Object> updateRequest = updateRequestWithWF(wfRequest.getUpdateFieldValues(), profileDetails);
 			if (null == updateRequest) {
 				logger.error("user profile datatype error");
 				failedCase(wfRequest);
@@ -170,20 +169,7 @@ public class UserProfileWfServiceImpl implements UserProfileWfService {
 		}
 	}
 
-	private Map<String, Object> deepCopyObject(Map<String, Object> oldObject) {
-		try {
-			ObjectMapper om = new ObjectMapper();
-			String objStr = om.writeValueAsString(oldObject);
-			return om.readValue(objStr, new TypeReference<Map<String, Object>>() {
-			});
-		} catch (Exception e) {
-			logger.error("Failed to create a copy for Object. Exception: " + e.getMessage(), e);
-		}
-		return null;
-	}
-
-	public Map<String, Object> updateRequestWithWF(String uuid, List<HashMap<String, Object>> wfRequestParamList, Map<String, Object> existingProfileDetail) {
-		Map<String, Object> exitingProfileDetailCopy = deepCopyObject(existingProfileDetail);
+	public Map<String, Object> updateRequestWithWF(List<HashMap<String, Object>> wfRequestParamList, Map<String, Object> existingProfileDetail) {
 		try {
 			// merge wfRequestParamList and existingProfileDetail to add osid(s)
 			for (Map<String, Object> wfRequestParamObj : wfRequestParamList) {
@@ -708,7 +694,7 @@ public class UserProfileWfServiceImpl implements UserProfileWfService {
 			if (Constants.NAME.equals(key) && StringUtils.isNotEmpty((String) toValueList.get(Constants.NAME))) {
 				updateProfile(wfRequest, userToken);
 			} else {
-				Map<String, Object> updateRequest = updateRequestWithWF(wfRequest.getUserId(), wfRequest.getUpdateFieldValues(), profileDetails);
+				Map<String, Object> updateRequest = updateRequestWithWF(wfRequest.getUpdateFieldValues(), profileDetails);
 				updateRequired = true;
 				if (updateRequest == null) {
 					logger.error("User profile data type error for request: {}", wfRequest.getWfId());

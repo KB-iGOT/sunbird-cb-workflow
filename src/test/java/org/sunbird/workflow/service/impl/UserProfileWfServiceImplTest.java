@@ -218,7 +218,7 @@ class UserProfileWfServiceImplTest {
         param.put(Constants.TO_VALUE, new HashMap<>());
         wfRequestParamList.add(param);
 
-        Map<String, Object> result = userProfileWfServiceImpl.updateRequestWithWF("userId", wfRequestParamList, profileDetails);
+        Map<String, Object> result = userProfileWfServiceImpl.updateRequestWithWF(wfRequestParamList, profileDetails);
 
         assertNull(result);
     }
@@ -424,7 +424,7 @@ class UserProfileWfServiceImplTest {
         readData.put(Constants.RESULT, userResults);
 
         doReturn(wfStatusEntity).when(wfStatusRepo).findByApplicationIdAndWfId(any(), any());
-        doReturn(new HashMap<>()).when(userProfileWfServiceImpl).updateRequestWithWF(any(), any(), any());
+        doReturn(new HashMap<>()).when(userProfileWfServiceImpl).updateRequestWithWF(any(), any());
 
         assertDoesNotThrow(()-> userProfileWfServiceImpl.updateUserProfileV2(List.of(wfRequest), "userId", null));
     }
@@ -762,7 +762,7 @@ class UserProfileWfServiceImplTest {
 
         when(mapper.convertValue(fieldData, ArrayList.class)).thenReturn((ArrayList) fieldData);
 
-        Map<String, Object> result = userProfileWfServiceImpl.updateRequestWithWF("userId", wfList, existingProfileDetail);
+        Map<String, Object> result = userProfileWfServiceImpl.updateRequestWithWF(wfList, existingProfileDetail);
 
         assertNotNull(result);
         assertTrue(((List<Map<String, Object>>) result.get("fieldKey1")).get(0).containsKey("key1"));
@@ -785,7 +785,7 @@ class UserProfileWfServiceImplTest {
         // ✅ Directly pass values (no need for eq(...) when using real instances)
         when(mapper.convertValue(mapData, Map.class)).thenReturn(mapData);
 
-        Map<String, Object> result = userProfileWfServiceImpl.updateRequestWithWF("userId", wfList, existingProfileDetail);
+        Map<String, Object> result = userProfileWfServiceImpl.updateRequestWithWF(wfList, existingProfileDetail);
 
         assertNotNull(result);
         assertTrue(((Map<String, Object>) result.get("fieldKey2")).containsKey("existingKey"));
@@ -805,7 +805,7 @@ class UserProfileWfServiceImplTest {
 
         List<HashMap<String, Object>> wfList = List.of(wfObj);
 
-        Map<String, Object> result = userProfileWfServiceImpl.updateRequestWithWF("userId", wfList, existingProfileDetail);
+        Map<String, Object> result = userProfileWfServiceImpl.updateRequestWithWF(wfList, existingProfileDetail);
 
         assertEquals(Boolean.TRUE, result.get("verifiedKarmayogi"));
     }
@@ -821,7 +821,7 @@ class UserProfileWfServiceImplTest {
 
         List<HashMap<String, Object>> wfList = List.of(wfObj);
 
-        Map<String, Object> result = userProfileWfServiceImpl.updateRequestWithWF("userId", wfList, existingProfileDetail);
+        Map<String, Object> result = userProfileWfServiceImpl.updateRequestWithWF(wfList, existingProfileDetail);
 
         assertEquals(Boolean.TRUE, result.get("verifiedKarmayogi"));
     }
@@ -837,7 +837,7 @@ class UserProfileWfServiceImplTest {
 
         List<HashMap<String, Object>> wfList = List.of(wfObj);
 
-        Map<String, Object> result = userProfileWfServiceImpl.updateRequestWithWF("userId", wfList, existingProfileDetail);
+        Map<String, Object> result = userProfileWfServiceImpl.updateRequestWithWF(wfList, existingProfileDetail);
 
         List<Map<String, Object>> profList = (List<Map<String, Object>>) result.get("professionalDetails");
         assertNotNull(profList);
@@ -854,7 +854,7 @@ class UserProfileWfServiceImplTest {
 
         List<HashMap<String, Object>> wfList = List.of(wfObj);
 
-        Map<String, Object> result = userProfileWfServiceImpl.updateRequestWithWF("userId", wfList, existingProfileDetail);
+        Map<String, Object> result = userProfileWfServiceImpl.updateRequestWithWF(wfList, existingProfileDetail);
 
         assertNull(result); // logs error and returns null
     }
@@ -1446,7 +1446,7 @@ class UserProfileWfServiceImplTest {
         WfStatusEntity wfStatusEntity = new WfStatusEntity();
         wfStatusEntity.setCurrentStatus(Constants.PROCESSED_STATE);
         doReturn(wfStatusEntity).when(wfStatusRepo).findByApplicationIdAndWfId(any(), any());
-        doReturn(new HashMap<>()).when(userProfileWfServiceImpl).updateRequestWithWF(any(), any(), any());
+        doReturn(new HashMap<>()).when(userProfileWfServiceImpl).updateRequestWithWF(any(), any());
 
         assertDoesNotThrow(() -> userProfileWfServiceImpl.updateUserProfileV2(List.of(wfRequest), "userId", null));
     }
