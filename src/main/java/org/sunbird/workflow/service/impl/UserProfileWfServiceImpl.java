@@ -649,6 +649,10 @@ public class UserProfileWfServiceImpl implements UserProfileWfService {
 				handleUserProfileReadFailure(wfRequests, readData);
 				return;
 			}
+			if (readData == null) {
+				logger.error("user not found: no response from profile service");
+				return;
+			}
 			Map<String, Object> existingUserResults = (Map<String, Object>) readData.get(Constants.RESULT);
 			Map<String, Object> existingUserResponse = (Map<String, Object>) existingUserResults.get(Constants.RESPONSE);
 			Map<String, Object> profileDetails = (Map<String, Object>) existingUserResponse.get(Constants.PROFILE_DETAILS);
