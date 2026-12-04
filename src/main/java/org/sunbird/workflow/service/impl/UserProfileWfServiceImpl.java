@@ -150,6 +150,7 @@ public class UserProfileWfServiceImpl implements UserProfileWfService {
 			}
 		} catch (Exception e) {
 			logger.error("Exception occurred : ", e);
+			failedCase(wfRequest);
 		}
 	}
 

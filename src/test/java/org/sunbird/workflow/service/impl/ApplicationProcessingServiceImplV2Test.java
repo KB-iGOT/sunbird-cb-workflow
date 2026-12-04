@@ -180,6 +180,115 @@ class ApplicationProcessingServiceImplV2Test {
     }
 
     @Test
+    void testUpdateDepartmentToPortalDBs_NonProfessionalDetailsFieldKey() {
+        WfRequest wfRequest = new WfRequest();
+        wfRequest.setApplicationId("app1");
+        wfRequest.setWfId("wf1");
+        wfRequest.setServiceName(Constants.PROFILE_SERVICE_NAME);
+
+        HashMap<String, Object> updatedMap = new HashMap<>();
+        updatedMap.put("fieldKey", "someOtherField");
+
+        wfRequest.setUpdateFieldValues(List.of(updatedMap));
+
+        WfStatusEntity entity = new WfStatusEntity();
+        entity.setCurrentStatus(Constants.APPROVED_STATE);
+
+        when(wfStatusRepo.findByApplicationIdAndWfId("app1", "wf1")).thenReturn(entity);
+
+        service.updateDepartmentToPortalDBs(List.of(wfRequest));
+
+        verifyNoInteractions(requestService);
+    }
+
+    @Test
+    void testUpdateDepartmentToPortalDBs_EmptyToValue() {
+        WfRequest wfRequest = new WfRequest();
+        wfRequest.setApplicationId("app1");
+        wfRequest.setWfId("wf1");
+        wfRequest.setServiceName(Constants.PROFILE_SERVICE_NAME);
+
+        HashMap<String, Object> updatedMap = new HashMap<>();
+        updatedMap.put("fieldKey", "professionalDetails");
+        updatedMap.put("fromValue", new HashMap<>());
+        updatedMap.put("toValue", new HashMap<>());
+
+        wfRequest.setUpdateFieldValues(List.of(updatedMap));
+
+        WfStatusEntity entity = new WfStatusEntity();
+        entity.setCurrentStatus(Constants.APPROVED_STATE);
+
+        when(wfStatusRepo.findByApplicationIdAndWfId("app1", "wf1")).thenReturn(entity);
+
+        // Previously threw NoSuchElementException on an empty toValue; must now be a no-op.
+        assertDoesNotThrow(() -> service.updateDepartmentToPortalDBs(List.of(wfRequest)));
+
+        verifyNoInteractions(requestService);
+    }
+
+    @Test
+    void testUpdateDepartmentToPortalDBs_EmptyFromValue_FirstTimeOrgAssignment() {
+        WfRequest wfRequest = new WfRequest();
+        wfRequest.setApplicationId("app1");
+        wfRequest.setWfId("wf1");
+        wfRequest.setServiceName(Constants.PROFILE_SERVICE_NAME);
+
+        HashMap<String, Object> toValue = new HashMap<>();
+        toValue.put("name", "newDept");
+
+        HashMap<String, Object> updatedMap = new HashMap<>();
+        updatedMap.put("fieldKey", "professionalDetails");
+        updatedMap.put("fromValue", new HashMap<>());
+        updatedMap.put("toValue", toValue);
+
+        wfRequest.setUpdateFieldValues(List.of(updatedMap));
+
+        WfStatusEntity entity = new WfStatusEntity();
+        entity.setCurrentStatus(Constants.APPROVED_STATE);
+        entity.setRootOrg("rootOrg");
+        entity.setOrg("org");
+
+        when(wfStatusRepo.findByApplicationIdAndWfId("app1", "wf1")).thenReturn(entity);
+
+        // Regression test for the original incident bug: an empty fromValue (first-time org
+        // assignment, no prior professionalDetails) must no longer throw NoSuchElementException,
+        // and must still proceed to update the portal DB with oldDeptName = null.
+        ArgumentCaptor<HashMap> departmentInfoCaptor = ArgumentCaptor.forClass(HashMap.class);
+        assertDoesNotThrow(() -> service.updateDepartmentToPortalDBs(List.of(wfRequest)));
+
+        verify(requestService).fetchResultUsingPost(any(), departmentInfoCaptor.capture(), eq(Map.class), any());
+        assertNull(departmentInfoCaptor.getValue().get("oldDeptName"));
+        assertEquals("newDept", departmentInfoCaptor.getValue().get("newDeptName"));
+    }
+
+    @Test
+    void testUpdateDepartmentToPortalDBs_ToValueKeyNotName() {
+        WfRequest wfRequest = new WfRequest();
+        wfRequest.setApplicationId("app1");
+        wfRequest.setWfId("wf1");
+        wfRequest.setServiceName(Constants.PROFILE_SERVICE_NAME);
+
+        HashMap<String, Object> toValue = new HashMap<>();
+        toValue.put("group", "Group C");
+
+        HashMap<String, Object> updatedMap = new HashMap<>();
+        updatedMap.put("fieldKey", "professionalDetails");
+        updatedMap.put("fromValue", new HashMap<>());
+        updatedMap.put("toValue", toValue);
+
+        wfRequest.setUpdateFieldValues(List.of(updatedMap));
+
+        WfStatusEntity entity = new WfStatusEntity();
+        entity.setCurrentStatus(Constants.APPROVED_STATE);
+
+        when(wfStatusRepo.findByApplicationIdAndWfId("app1", "wf1")).thenReturn(entity);
+
+        service.updateDepartmentToPortalDBs(List.of(wfRequest));
+
+        verifyNoInteractions(requestService);
+    }
+
+    @Test
     void testUpdateUserDepartment_Success() {
         when(configuration.getLexCoreServiceHost()).thenReturn("http://host");
         when(configuration.getDepartmentUpdatePath()).thenReturn("/update");

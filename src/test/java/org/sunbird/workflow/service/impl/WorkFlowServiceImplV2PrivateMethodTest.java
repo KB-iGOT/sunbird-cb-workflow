@@ -134,8 +134,8 @@ class WorkFlowServiceImplV2PrivateMethodTest {
         expectedPayload.put(Constants.WORKFLOW_REQUESTS, wfRequestsForEvent);
         expectedPayload.put(Constants.X_AUTH_TOKEN, userToken);
 
-        verify(producer).push("notificationTopic", expectedPayload);
-        verify(producer).push("applicationTopic", expectedPayload);
+        verify(producer).pushWithKey("notificationTopic", expectedPayload, userId);
+        verify(producer).pushWithKey("applicationTopic", expectedPayload, userId);
     }
 
     @Test
@@ -151,7 +151,7 @@ class WorkFlowServiceImplV2PrivateMethodTest {
         when(configuration.getWorkflowApplicationTopicV2()).thenReturn("applicationTopic");
 
         doThrow(new RuntimeException("Simulated error")).when(producer)
-                .push(eq("notificationTopic"), any());
+                .pushWithKey(eq("notificationTopic"), any(), eq(userId));
 
         Method method = WorkFlowServiceImplV2.class
                 .getDeclaredMethod("pushWorkflowEvents", String.class, String.class, List.class, String.class);
@@ -161,8 +161,8 @@ class WorkFlowServiceImplV2PrivateMethodTest {
         method.invoke(workFlowService, serviceName, userId, wfRequestsForEvent, "test-auth-token");
 
         // Assert
-        // verifies producer.push was attempted
-        verify(producer).push(eq("notificationTopic"), any());
+        // verifies producer.pushWithKey was attempted
+        verify(producer).pushWithKey(eq("notificationTopic"), any(), eq(userId));
         // the second push may or may not happen depending if the first throws & is caught
         // no exception should propagate to the test
     }

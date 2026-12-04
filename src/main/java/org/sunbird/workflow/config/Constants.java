@@ -531,4 +531,8 @@ public class Constants {
 	public static final String APPROVAL_TYPE_ORGANIZATION = "ORGANIZATION";
 	public static final String ENTRY_TYPE_PREVIOUS = "PREVIOUS";
 	public static final String ENTRY_TYPE_CURRENT = "CURRENT";
+	public static final String OLD_DEPT_NAME = "oldDeptName";
+	public static final String NEW_DEPT_NAME = "newDeptName";
+	public static final String IS_ACTIVE = "isActive";
+	public static final String IS_BLOCKED = "isBlocked";
 }

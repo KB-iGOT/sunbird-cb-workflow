@@ -242,10 +242,10 @@ public class WorkFlowServiceImplV2 implements WorkFlowServiceV2 {
             workflowEvent.put(Constants.X_AUTH_TOKEN, userToken);
 
             logger.debug("Pushing workflow event to notification topic for userId: {}", userId);
-            producer.push(configuration.getWorkFlowNotificationTopicV2(), workflowEvent);
+            producer.pushWithKey(configuration.getWorkFlowNotificationTopicV2(), workflowEvent, userId);
 
             logger.debug("Pushing workflow event to application topic for userId: {}", userId);
-            producer.push(configuration.getWorkflowApplicationTopicV2(), workflowEvent);
+            producer.pushWithKey(configuration.getWorkflowApplicationTopicV2(), workflowEvent, userId);
         } catch (Exception e) {
             logger.error("Error pushing workflow events for userId: {}", userId, e);
         }

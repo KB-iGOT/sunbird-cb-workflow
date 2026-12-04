@@ -3,7 +3,6 @@ package org.sunbird.workflow.consumer;
 import java.io.IOException;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.CompletableFuture;
 
 import org.apache.commons.lang3.StringUtils;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
@@ -42,9 +41,7 @@ public class ApplicationProcessingConsumerV2 {
     public void processMessage(ConsumerRecord<String, String> data) {
         try {
             if (StringUtils.isNoneBlank(data.value())) {
-                CompletableFuture.runAsync(() -> {
-                    processApplicationMessage(data.value());
-                });
+                processApplicationMessage(data.value());
             } else {
                 logger.error("Error in Application Consumer: Invalid Kafka Msg");
             }

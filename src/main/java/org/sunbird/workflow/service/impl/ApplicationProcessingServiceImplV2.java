@@ -1,5 +1,6 @@
 package org.sunbird.workflow.service.impl;
 
+import org.apache.commons.collections.MapUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -75,33 +76,46 @@ public class ApplicationProcessingServiceImplV2 {
     }
 
     public void updateDepartmentToPortalDBs(List<WfRequest> wfRequests) {
-        wfRequests.forEach(wfRequest -> {
-            WfStatusEntity wfStatusEntity = wfStatusRepo.findByApplicationIdAndWfId(wfRequest.getApplicationId(), wfRequest.getWfId());
-            if (Constants.PROFILE_SERVICE_NAME.equals(wfRequest.getServiceName())
-                    && Constants.APPROVED_STATE.equals(wfStatusEntity.getCurrentStatus())) {
-                for (HashMap<String, Object> updatedValues : wfRequest.getUpdateFieldValues()) {
-                    if (ObjectUtils.isEmpty(updatedValues.get("fieldKey")))
-                        continue;
-                    if ("professionalDetails".equals(updatedValues.get("fieldKey"))) {
-                        HashMap<String, Object> fromValue = (HashMap<String, Object>) updatedValues.get("fromValue");
-                        HashMap<String, Object> toValue = (HashMap<String, Object>) updatedValues.get("toValue");
-                        String key = toValue.entrySet().iterator().next().getKey();
-                        if (!StringUtils.isEmpty(key) && key.equals("name")) {
-                            String newDeptName = (String) toValue.entrySet().iterator().next().getValue();
-                            String oldDeptName = (String) fromValue.entrySet().iterator().next().getValue();
-                            HashMap<String, Object> departMentInfo = new HashMap<>();
-                            departMentInfo.put("userId", wfRequest.getApplicationId());
-                            departMentInfo.put("oldDeptName", oldDeptName);
-                            departMentInfo.put("newDeptName", newDeptName);
-                            departMentInfo.put("isActive", true);
-                            departMentInfo.put("isBlocked", false);
-                            updateUserDepartment(wfStatusEntity.getRootOrg(), wfStatusEntity.getOrg(),
-                                    wfRequest.getApplicationId(), departMentInfo);
-                        }
-                    }
-                }
-            }
-        });
+        wfRequests.forEach(this::updateDepartmentForApprovedProfileRequest);
+    }
+
+    private void updateDepartmentForApprovedProfileRequest(WfRequest wfRequest) {
+        WfStatusEntity wfStatusEntity = wfStatusRepo.findByApplicationIdAndWfId(wfRequest.getApplicationId(), wfRequest.getWfId());
+        if (!Constants.PROFILE_SERVICE_NAME.equals(wfRequest.getServiceName())
+                || !Constants.APPROVED_STATE.equals(wfStatusEntity.getCurrentStatus())) {
+            return;
+        }
+        for (HashMap<String, Object> updatedValues : wfRequest.getUpdateFieldValues()) {
+            handleProfessionalDetailsFieldUpdate(wfRequest, wfStatusEntity, updatedValues);
+        }
+    }
+
+    private void handleProfessionalDetailsFieldUpdate(WfRequest wfRequest, WfStatusEntity wfStatusEntity,
+            HashMap<String, Object> updatedValues) {
+        Object fieldKey = updatedValues.get(Constants.FIELD_KEY);
+        if (ObjectUtils.isEmpty(fieldKey) || !Constants.PROFESSIONAL_DETAILS.equals(fieldKey)) {
+            return;
+        }
+        HashMap<String, Object> toValue = (HashMap<String, Object>) updatedValues.get(Constants.TO_VALUE);
+        if (MapUtils.isEmpty(toValue)) {
+            return;
+        }
+        String key = toValue.entrySet().iterator().next().getKey();
+        if (!StringUtils.hasLength(key) || !key.equals(Constants.NAME)) {
+            return;
+        }
+        HashMap<String, Object> fromValue = (HashMap<String, Object>) updatedValues.get(Constants.FROM_VALUE);
+        String newDeptName = (String) toValue.entrySet().iterator().next().getValue();
+        String oldDeptName = MapUtils.isNotEmpty(fromValue)
+                ? (String) fromValue.entrySet().iterator().next().getValue() : null;
+        HashMap<String, Object> departMentInfo = new HashMap<>();
+        departMentInfo.put(Constants.USER_ID, wfRequest.getApplicationId());
+        departMentInfo.put(Constants.OLD_DEPT_NAME, oldDeptName);
+        departMentInfo.put(Constants.NEW_DEPT_NAME, newDeptName);
+        departMentInfo.put(Constants.IS_ACTIVE, true);
+        departMentInfo.put(Constants.IS_BLOCKED, false);
+        updateUserDepartment(wfStatusEntity.getRootOrg(), wfStatusEntity.getOrg(),
+                wfRequest.getApplicationId(), departMentInfo);
     }
 
     public void updateUserDepartment(String rootOrg, String org, String wid, HashMap<String, Object> departmentInfo) {
