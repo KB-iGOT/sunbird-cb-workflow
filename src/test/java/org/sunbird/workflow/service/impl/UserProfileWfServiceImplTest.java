@@ -13,6 +13,7 @@ import org.sunbird.workflow.exception.ApplicationException;
 import org.sunbird.workflow.models.WfRequest;
 import org.sunbird.workflow.postgres.entity.WfStatusEntity;
 import org.sunbird.workflow.postgres.repo.WfStatusRepo;
+import org.sunbird.workflow.service.ServiceHistoryApprovalEventService;
 
 import java.lang.reflect.Method;
 import java.util.*;
@@ -42,6 +43,9 @@ class UserProfileWfServiceImplTest {
 
     @Mock
     private Producer producer;
+
+    @Mock
+    private ServiceHistoryApprovalEventService serviceHistoryApprovalEventService;
 
     @BeforeEach
     void setUp() {
@@ -397,11 +401,18 @@ class UserProfileWfServiceImplTest {
         Map<String, Object> userResults = new HashMap<>();
         userResults.put(Constants.RESPONSE, userResponse);
         Map<String, Object> readData = new HashMap<>();
+        readData.put(Constants.RESPONSE_CODE, Constants.OK);
         readData.put(Constants.RESULT, userResults);
 
+        when(configuration.getLmsServiceHost()).thenReturn("http://host/");
+        when(configuration.getUserProfileReadEndPoint()).thenReturn("/user/read/" + Constants.USER_ID_VALUE);
+        when(requestServiceImpl.fetchResultUsingGet(any())).thenReturn(readData);
+        when(mapper.convertValue(readData, Map.class)).thenReturn(readData);
         doReturn(wfStatusEntity).when(wfStatusRepo).findByApplicationIdAndWfId(any(), any());
 
         assertDoesNotThrow(()-> userProfileWfServiceImpl.updateUserProfileV2(List.of(wfRequest), "userId", null));
+
+        verify(serviceHistoryApprovalEventService).publishServiceHistoryApprovalEvent(any(), any(), any());
     }
 
     @Test
@@ -421,12 +432,19 @@ class UserProfileWfServiceImplTest {
         Map<String, Object> userResults = new HashMap<>();
         userResults.put(Constants.RESPONSE, userResponse);
         Map<String, Object> readData = new HashMap<>();
+        readData.put(Constants.RESPONSE_CODE, Constants.OK);
         readData.put(Constants.RESULT, userResults);
 
+        when(configuration.getLmsServiceHost()).thenReturn("http://host/");
+        when(configuration.getUserProfileReadEndPoint()).thenReturn("/user/read/" + Constants.USER_ID_VALUE);
+        when(requestServiceImpl.fetchResultUsingGet(any())).thenReturn(readData);
+        when(mapper.convertValue(readData, Map.class)).thenReturn(readData);
         doReturn(wfStatusEntity).when(wfStatusRepo).findByApplicationIdAndWfId(any(), any());
         doReturn(new HashMap<>()).when(userProfileWfServiceImpl).updateRequestWithWF(any(), any());
 
         assertDoesNotThrow(()-> userProfileWfServiceImpl.updateUserProfileV2(List.of(wfRequest), "userId", null));
+
+        verify(serviceHistoryApprovalEventService).publishServiceHistoryApprovalEvent(any(), any(), any());
     }
 
     @Test
@@ -526,9 +544,17 @@ class UserProfileWfServiceImplTest {
 
         Map<String, Object> readData = new HashMap<>();
         readData.put(Constants.RESPONSE_CODE, "FAIL");
-        readData.put(Constants.PARAMS, Map.of(Constants.ERROR_MESSAGE, "Not Found"));
+        readData.put(Constants.PARAMS, new HashMap<>(Map.of(Constants.ERROR_MESSAGE, "Not Found")));
+
+        when(configuration.getLmsServiceHost()).thenReturn("http://host/");
+        when(configuration.getUserProfileReadEndPoint()).thenReturn("/user/read/" + Constants.USER_ID_VALUE);
+        when(requestServiceImpl.fetchResultUsingGet(any())).thenReturn(readData);
+        when(mapper.convertValue(readData, Map.class)).thenReturn(readData);
+        doReturn(new WfStatusEntity()).when(wfStatusRepo).findByApplicationIdAndWfId(any(), any());
 
         assertDoesNotThrow(()-> userProfileWfServiceImpl.updateUserProfileV2(wfRequests, "user1", (String) null));
+
+        verify(wfStatusRepo).save(any());
     }
 
     @Test
@@ -1445,10 +1471,26 @@ class UserProfileWfServiceImplTest {
 
         WfStatusEntity wfStatusEntity = new WfStatusEntity();
         wfStatusEntity.setCurrentStatus(Constants.PROCESSED_STATE);
+
+        Map<String, Object> profileDetails = new HashMap<>();
+        Map<String, Object> userResponse = new HashMap<>();
+        userResponse.put(Constants.PROFILE_DETAILS, profileDetails);
+        Map<String, Object> userResults = new HashMap<>();
+        userResults.put(Constants.RESPONSE, userResponse);
+        Map<String, Object> readData = new HashMap<>();
+        readData.put(Constants.RESPONSE_CODE, Constants.OK);
+        readData.put(Constants.RESULT, userResults);
+
+        when(configuration.getLmsServiceHost()).thenReturn("http://host/");
+        when(configuration.getUserProfileReadEndPoint()).thenReturn("/user/read/" + Constants.USER_ID_VALUE);
+        when(requestServiceImpl.fetchResultUsingGet(any())).thenReturn(readData);
+        when(mapper.convertValue(readData, Map.class)).thenReturn(readData);
         doReturn(wfStatusEntity).when(wfStatusRepo).findByApplicationIdAndWfId(any(), any());
         doReturn(new HashMap<>()).when(userProfileWfServiceImpl).updateRequestWithWF(any(), any());
 
         assertDoesNotThrow(() -> userProfileWfServiceImpl.updateUserProfileV2(List.of(wfRequest), "userId", null));
+
+        verify(serviceHistoryApprovalEventService).publishServiceHistoryApprovalEvent(any(), any(), any());
     }
 
     // ---------- updateUserProfileData: null API response branch (668-670) ----------
