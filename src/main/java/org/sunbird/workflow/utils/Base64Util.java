@@ -599,16 +599,49 @@ public class Base64Util {
             // Using local variables makes the encoder about 9% faster.
             final byte[] alphabet = this.alphabet;
             final byte[] output = this.output;
-            int op = 0;
-            int count = this.count;
-
-            int p = offset;
             len += offset;
-            int v = -1;
+
+            // cursor[0] = p (input position), cursor[1] = op (output position), cursor[2] = count
+            int[] cursor = {offset, 0, this.count};
 
             // First we need to concatenate the tail of the previous call
             // with any input bytes available now and see if we can empty
             // the tail.
+            completePendingTailGroup(input, len, alphabet, output, cursor);
+
+            // At this point either there is no tail, or there are fewer
+            // than 3 bytes of input available.
+
+            // The main loop, turning 3 input bytes into 4 output bytes on
+            // each iteration.
+            encodeFullGroups(input, len, alphabet, output, cursor);
+
+            if (finish) {
+                // Finish up the tail of the input.  Note that we need to
+                // consume any bytes in tail before any bytes
+                // remaining in input; there should be at most two bytes
+                // total.
+                finishEncoding(input, len, alphabet, output, cursor);
+
+                assert tailLen == 0;
+                assert cursor[0] == len;
+            } else {
+                // Save the leftovers in tail to be consumed on the next
+                // call to encodeInternal.
+                saveLeftoverBytes(input, cursor[0], len);
+            }
+
+            this.op = cursor[1];
+            this.count = cursor[2];
+
+            return true;
+        }
+
+        private void completePendingTailGroup(byte[] input, int len, byte[] alphabet, byte[] output, int[] cursor) {
+            int p = cursor[0];
+            int op = cursor[1];
+            int count = cursor[2];
+            int v = -1;
 
             switch (tailLen) {
                 case 0:
@@ -652,13 +685,18 @@ public class Base64Util {
                 }
             }
 
-            // At this point either there is no tail, or there are fewer
-            // than 3 bytes of input available.
+            cursor[0] = p;
+            cursor[1] = op;
+            cursor[2] = count;
+        }
 
-            // The main loop, turning 3 input bytes into 4 output bytes on
-            // each iteration.
+        private void encodeFullGroups(byte[] input, int len, byte[] alphabet, byte[] output, int[] cursor) {
+            int p = cursor[0];
+            int op = cursor[1];
+            int count = cursor[2];
+
             while (p + 3 <= len) {
-                v = ((input[p] & 0xff) << 16) |
+                int v = ((input[p] & 0xff) << 16) |
                         ((input[p + 1] & 0xff) << 8) |
                         (input[p + 2] & 0xff);
                 output[op] = alphabet[(v >> 18) & 0x3f];
@@ -674,64 +712,61 @@ public class Base64Util {
                 }
             }
 
-            if (finish) {
-                // Finish up the tail of the input.  Note that we need to
-                // consume any bytes in tail before any bytes
-                // remaining in input; there should be at most two bytes
-                // total.
+            cursor[0] = p;
+            cursor[1] = op;
+            cursor[2] = count;
+        }
 
-                if (p - tailLen == len - 1) {
-                    int t = 0;
-                    v = ((tailLen > 0 ? tail[t++] : input[p++]) & 0xff) << 4;
-                    tailLen -= t;
-                    output[op++] = alphabet[(v >> 6) & 0x3f];
-                    output[op++] = alphabet[v & 0x3f];
-                    if (doPadding) {
-                        output[op++] = '=';
-                        output[op++] = '=';
-                    }
-                    if (doNewline) {
-                        if (doCr) output[op++] = '\r';
-                        output[op++] = '\n';
-                    }
-                } else if (p - tailLen == len - 2) {
-                    int t = 0;
-                    v = (((tailLen > 1 ? tail[t++] : input[p++]) & 0xff) << 10) |
-                            (((tailLen > 0 ? tail[t++] : input[p++]) & 0xff) << 2);
-                    tailLen -= t;
-                    output[op++] = alphabet[(v >> 12) & 0x3f];
-                    output[op++] = alphabet[(v >> 6) & 0x3f];
-                    output[op++] = alphabet[v & 0x3f];
-                    if (doPadding) {
-                        output[op++] = '=';
-                    }
-                    if (doNewline) {
-                        if (doCr) output[op++] = '\r';
-                        output[op++] = '\n';
-                    }
-                } else if (doNewline && op > 0 && count != LINE_GROUPS) {
+        private void finishEncoding(byte[] input, int len, byte[] alphabet, byte[] output, int[] cursor) {
+            int p = cursor[0];
+            int op = cursor[1];
+            int count = cursor[2];
+
+            if (p - tailLen == len - 1) {
+                int t = 0;
+                int v = ((tailLen > 0 ? tail[t++] : input[p++]) & 0xff) << 4;
+                tailLen -= t;
+                output[op++] = alphabet[(v >> 6) & 0x3f];
+                output[op++] = alphabet[v & 0x3f];
+                if (doPadding) {
+                    output[op++] = '=';
+                    output[op++] = '=';
+                }
+                if (doNewline) {
                     if (doCr) output[op++] = '\r';
                     output[op++] = '\n';
                 }
-
-                assert tailLen == 0;
-                assert p == len;
-            } else {
-                // Save the leftovers in tail to be consumed on the next
-                // call to encodeInternal.
-
-                if (p == len - 1) {
-                    tail[tailLen++] = input[p];
-                } else if (p == len - 2) {
-                    tail[tailLen++] = input[p];
-                    tail[tailLen++] = input[p + 1];
+            } else if (p - tailLen == len - 2) {
+                int t = 0;
+                int v = (((tailLen > 1 ? tail[t++] : input[p++]) & 0xff) << 10) |
+                        (((tailLen > 0 ? tail[t++] : input[p++]) & 0xff) << 2);
+                tailLen -= t;
+                output[op++] = alphabet[(v >> 12) & 0x3f];
+                output[op++] = alphabet[(v >> 6) & 0x3f];
+                output[op++] = alphabet[v & 0x3f];
+                if (doPadding) {
+                    output[op++] = '=';
                 }
+                if (doNewline) {
+                    if (doCr) output[op++] = '\r';
+                    output[op++] = '\n';
+                }
+            } else if (doNewline && op > 0 && count != LINE_GROUPS) {
+                if (doCr) output[op++] = '\r';
+                output[op++] = '\n';
             }
 
-            this.op = op;
-            this.count = count;
+            cursor[0] = p;
+            cursor[1] = op;
+        }
 
-            return true;
+        private void saveLeftoverBytes(byte[] input, int p, int len) {
+            if (p == len - 1) {
+                tail[tailLen++] = input[p];
+            } else if (p == len - 2) {
+                tail[tailLen++] = input[p];
+                tail[tailLen++] = input[p + 1];
+            }
         }
     }
 }
