@@ -1243,6 +1243,18 @@ class UserBulkUploadService4Test {
         assertEquals(Constants.UPDATE_FAILED, csvValues.get(Constants.ERROR_DETAILS));
     }
 
+    @Test
+    void testFinalizeRecordWithProfileUpdateV1_success() throws Exception {
+        Object counters = newCounters();
+        Map<String, Object> csvValues = new HashMap<>();
+        invokePrivate("finalizeRecordWithProfileUpdateV1",
+                new Class[]{boolean.class, Map.class, Class.forName("org.sunbird.workflow.service.UserBulkUploadService$BulkUploadCounters")},
+                true, csvValues, counters);
+        assertEquals(1, getField(counters, "noOfSuccessfulRecords"));
+        assertEquals(Constants.SUCCESSFUL_UPERCASE, csvValues.get(Constants.STATUS_BULK_UPLOAD));
+        assertEquals("NA", csvValues.get(Constants.ERROR_DETAILS));
+    }
+
     // ---------- processSingleRecordV1 orchestration (1081-1128) ----------
 
     @Test
@@ -1269,6 +1281,65 @@ class UserBulkUploadService4Test {
                 csvRecord, headers, new HashMap<String, String>(), ";", updatedRecords, counters);
         assertEquals(1, updatedRecords.size());
         assertEquals(1, getField(counters, "failedRecordsCount"));
+    }
+
+    @Test
+    void testProcessSingleRecordV1_happyPath_updatesProfileAndRecordsSuccess() throws Exception {
+        // email+phone valid, user exists, org matches, group column non-blank so
+        // valuesToBeUpdate is non-empty -> routes through updateBulkUserProfile and
+        // finalizeRecordWithProfileUpdateV1's success branch (lines ~1110-1128).
+        String[] fields = new String[14];
+        java.util.Arrays.fill(fields, "");
+        fields[1] = "a@b.com";
+        fields[2] = "9876543210";
+        fields[3] = "G1";
+        CSVRecord csvRecord = CSVParser.parse(String.join(",", fields), CSVFormat.DEFAULT).getRecords().get(0);
+        List<String> headers = new ArrayList<>(Collections.nCopies(20, "h"));
+
+        when(configuration.getGroupValues()).thenReturn(List.of("G1"));
+        when(configuration.getLmsServiceHost()).thenReturn("http://lms.example.com");
+        when(configuration.getLmsUserSearchEndPoint()).thenReturn("/user/v1/search");
+        when(configuration.getUserProfileUpdateEndPoint()).thenReturn("/user/v1/update");
+
+        Map<String, Object> matchedUser = new HashMap<>();
+        matchedUser.put(Constants.USER_ID, "user-1");
+        matchedUser.put(Constants.CHANNEL, "chan-1");
+        matchedUser.put(Constants.ROOT_ORG_ID, "root-1");
+        Map<String, Object> response = new HashMap<>();
+        response.put(Constants.CONTENT, List.of(matchedUser));
+        Map<String, Object> result = new HashMap<>();
+        result.put(Constants.RESPONSE, response);
+        Map<String, Object> userSearchResult = new HashMap<>();
+        userSearchResult.put(Constants.RESPONSE_CODE, Constants.OK);
+        userSearchResult.put(Constants.RESULT, result);
+        when(requestServiceImpl.fetchResultUsingPost(any(), any(), any(), any())).thenReturn(userSearchResult);
+
+        when(wfStatusRepo.findByUserIdAndCurrentStatus("user-1", true)).thenReturn(Collections.emptyList());
+
+        Map<String, Object> profileDetails = new HashMap<>();
+        profileDetails.put(Constants.PERSONAL_DETAILS, new HashMap<String, Object>());
+        profileDetails.put(Constants.EMPLOYMENT_DETAILS, new HashMap<String, Object>());
+        profileDetails.put(Constants.PROFESSIONAL_DETAILS, new ArrayList<Map<String, Object>>());
+        Map<String, Object> userResponse = new HashMap<>();
+        userResponse.put(Constants.PROFILE_DETAILS, profileDetails);
+        when(userUtil.userProfileRead("user-1")).thenReturn(userResponse);
+        when(requestServiceImpl.fetchResultUsingPatch(anyString(), anyMap(), anyMap()))
+                .thenReturn(Collections.singletonMap(Constants.RESPONSE_CODE, Constants.OK));
+
+        Map<String, String> inputDataMap = new HashMap<>();
+        inputDataMap.put(Constants.ROOT_ORG_ID, "root-1");
+        Object counters = newCounters();
+        List<Map<String, Object>> updatedRecords = new ArrayList<>();
+
+        invokePrivate("processSingleRecordV1",
+                new Class[]{CSVRecord.class, List.class, Map.class, String.class, List.class, Class.forName("org.sunbird.workflow.service.UserBulkUploadService$BulkUploadCounters")},
+                csvRecord, headers, inputDataMap, ";", updatedRecords, counters);
+
+        assertEquals(1, updatedRecords.size());
+        assertEquals(1, getField(counters, "noOfSuccessfulRecords"));
+        assertEquals(0, getField(counters, "failedRecordsCount"));
+        Map<String, Object> csvValues = updatedRecords.get(0);
+        assertEquals(Constants.SUCCESSFUL_UPERCASE, csvValues.get(Constants.STATUS_BULK_UPLOAD));
     }
 
     // ===================== Third coverage wave: branch-coverage gaps =====================

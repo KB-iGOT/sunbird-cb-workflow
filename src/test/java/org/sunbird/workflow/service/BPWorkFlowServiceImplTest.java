@@ -2170,6 +2170,54 @@ class BPWorkFlowServiceImplTest {
     }
 
     @Test
+    void testProcessWFRequest_enrollInProgress_usesServiceNameFromCourseDetails_whenWfApprovalTypePresent() {
+        wfRequest = new WfRequest();
+        wfRequest.setWfId("wf1");
+        wfRequest.setAction("APPROVE");
+        wfRequest.setCourseId("course1");
+        // Deliberately different from the courseDetails-provided service name below, to prove
+        // the courseDetails value wins over wfRequest.getServiceName() when both are present.
+        wfRequest.setServiceName("svc-should-be-ignored");
+        wfRequest.setActorUserId("actor1");
+        wfRequest.setDeptName("dept");
+        wfRequest.setComment("comment");
+        wfRequest.setUpdateFieldValues(new ArrayList<>());
+
+        WfStatusEntity wfStatusEntity = new WfStatusEntity();
+        wfStatusEntity.setWfId("wf1");
+        wfStatusEntity.setCurrentStatus(Constants.ENROLL_IS_IN_PROGRESS);
+
+        when(wfStatusRepo.findByWfId("wf1")).thenReturn(wfStatusEntity);
+        when(contentReadService.getServiceNameDetails("course1"))
+                .thenReturn(Map.of(Constants.WF_APPROVAL_TYPE, "svc1"));
+
+        WfAction action = new WfAction();
+        action.setAction("APPROVE");
+        action.setNextState("APPROVED");
+
+        WfStatus currentState = new WfStatus();
+        currentState.setState(Constants.ENROLL_IS_IN_PROGRESS);
+        currentState.setActions(List.of(action));
+
+        WfStatus nextState = new WfStatus();
+        nextState.setState("APPROVED");
+        nextState.setIsLastState(true);
+
+        WorkFlowModel model = new WorkFlowModel();
+        model.setWfstates(List.of(currentState, nextState));
+
+        doReturn(model).when(bpWorkFlowService).getWorkFlowConfig("svc1");
+        when(configuration.getWorkflowApplicationTopic()).thenReturn("app-topic");
+        when(configuration.getWorkFlowNotificationTopic()).thenReturn("notif-topic");
+
+        bpWorkFlowService.processWFRequest(wfRequest);
+
+        assertEquals("APPROVED", wfStatusEntity.getCurrentStatus());
+        verify(bpWorkFlowService).getWorkFlowConfig("svc1");
+        verify(bpWorkFlowService, never()).getWorkFlowConfig("svc-should-be-ignored");
+    }
+
+    @Test
     void testProcessWFRequest_unknownCurrentState_isSkippedWithoutException() {
         wfRequest = new WfRequest();
         wfRequest.setWfId("wf1");

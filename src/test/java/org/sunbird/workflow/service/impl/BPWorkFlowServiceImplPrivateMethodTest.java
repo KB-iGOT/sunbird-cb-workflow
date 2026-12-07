@@ -10,9 +10,13 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.web.multipart.MultipartFile;
 import org.sunbird.workflow.config.Configuration;
 import org.sunbird.workflow.config.Constants;
+import org.sunbird.workflow.exception.ApplicationException;
 import org.sunbird.workflow.exception.InvalidDataInputException;
 import org.sunbird.workflow.models.*;
 import org.sunbird.workflow.postgres.entity.WfStatusEntity;
@@ -864,6 +868,85 @@ class BPWorkFlowServiceImplPrivateMethodTest {
         } finally {
             innerFile.delete();
             nonEmptyDir.delete();
+        }
+    }
+
+    @Test
+    void testProcessApprovalStatus_mapperThrowsJsonProcessingException_throwsApplicationException() throws Exception {
+        BPWorkFlowServiceImpl service = newBPWorkFlowServiceImpl();
+        ObjectMapper throwingMapper = mock(ObjectMapper.class);
+        setField(service, "mapper", throwingMapper);
+        when(throwingMapper.writeValueAsString(any())).thenThrow(new JsonProcessingException("boom") {});
+
+        Response response = new Response();
+
+        ApplicationException thrown = assertThrows(ApplicationException.class,
+                () -> ReflectionTestUtils.invokeMethod(service, "processApprovalStatus", response, "wf-json-ex"));
+        assertEquals(Constants.WORKFLOW_PARSING_ERROR_MESSAGE, thrown.getMessage());
+    }
+
+    @Test
+    void testPrepareCsvResponse_ioExceptionDuringWrite_returnsInternalServerError() throws Exception {
+        // writeUpdatedCsv derives its output path by replacing ".csv" with "_updated.csv" and
+        // resolving it under java.io.tmpdir; pre-creating a directory at that exact path forces
+        // Files.newBufferedWriter to fail, exercising prepareCsvResponse's IOException branch.
+        String originalFileName = "bp-csv-collision-" + System.nanoTime() + ".csv";
+        String updatedFileName = originalFileName.replace(".csv", "_updated.csv");
+        File collisionDir = new File(System.getProperty("java.io.tmpdir"), updatedFileName);
+        Files.createDirectories(collisionDir.toPath());
+
+        try {
+            MultipartFile file = mock(MultipartFile.class);
+            when(file.getOriginalFilename()).thenReturn(originalFileName);
+
+            ResponseEntity<Object> result = ReflectionTestUtils.invokeMethod(
+                    bpWorkFlowService, "prepareCsvResponse", file, new ArrayList<String[]>());
+
+            assertNotNull(result);
+            assertEquals(HttpStatus.INTERNAL_SERVER_ERROR, result.getStatusCode());
+        } finally {
+            Files.deleteIfExists(collisionDir.toPath());
+        }
+    }
+
+    @Test
+    void testPrepareCsvResponse_nullOriginalFilename_fallsBackToDefaultNameAndSucceeds() throws Exception {
+        File fallbackFile = new File(System.getProperty("java.io.tmpdir"), "upload_updated.csv");
+
+        try {
+            MultipartFile file = mock(MultipartFile.class);
+            when(file.getOriginalFilename()).thenReturn(null);
+
+            ResponseEntity<Object> result = ReflectionTestUtils.invokeMethod(
+                    bpWorkFlowService, "prepareCsvResponse", file, new ArrayList<String[]>());
+
+            assertNotNull(result);
+            assertEquals(HttpStatus.OK, result.getStatusCode());
+        } finally {
+            Files.deleteIfExists(fallbackFile.toPath());
+        }
+    }
+
+    @Test
+    void testWriteApprovalDataToCsv_fileWriterTargetIsDirectory_throwsApplicationException() throws Exception {
+        // writeApprovalDataToCsv resolves its path as tempDir/<originalFileName>_log.csv; pre-creating
+        // a directory at that exact path makes `new FileWriter(csvFilePath)` fail, exercising the
+        // IOException -> ApplicationException branch.
+        String originalFileName = "bp-log-collision-" + System.nanoTime();
+        String csvFileName = originalFileName + "_log.csv";
+        File collisionDir = new File(System.getProperty("java.io.tmpdir"), csvFileName);
+        Files.createDirectories(collisionDir.toPath());
+
+        try {
+            List<LinkedHashMap<String, String>> logs = new ArrayList<>();
+            LinkedHashMap<String, String> logEntry = new LinkedHashMap<>();
+            logEntry.put("col", "value");
+            logs.add(logEntry);
+
+            assertThrows(ApplicationException.class,
+                    () -> bpWorkFlowService.writeApprovalDataToCsv(logs, originalFileName));
+        } finally {
+            Files.deleteIfExists(collisionDir.toPath());
         }
     }
 }

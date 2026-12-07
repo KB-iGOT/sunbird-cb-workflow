@@ -285,4 +285,85 @@ class Base64UtilTest {
         assertEquals(2, newlineCount, "expect one mid-stream line-wrap newline plus the trailing newline");
     }
 
+    /**
+     * Covers completing a streamed 2-byte tail that lands exactly on the LINE_GROUPS (19th) group
+     * boundary, so finishing that tail group itself must insert the mid-stream line-wrap newline -
+     * a combination only reachable by leaving a 2-byte leftover (saveLeftoverBytes' len-2 branch)
+     * from a first chunk whose group count is one short of wrapping, then completing it in a second
+     * streamed chunk.
+     */
+    @Test
+    void testEncoderProcess_tailCompletionLandsOnLineWrapBoundary_matchesSingleShotEncode() {
+        byte[] input = new byte[66];
+        for (int i = 0; i < input.length; i++) {
+            input[i] = (byte) (i + 1);
+        }
+        String expected = new String(Base64Util.encode(input, Base64Util.DEFAULT));
+
+        Base64Util.Encoder encoder = new Base64Util.Encoder(Base64Util.DEFAULT, new byte[128]);
+        StringBuilder actual = new StringBuilder();
+        encoder.process(input, 0, 56, false);
+        actual.append(new String(encoder.output, 0, encoder.op));
+        encoder.process(input, 56, 10, true);
+        actual.append(new String(encoder.output, 0, encoder.op));
+
+        assertEquals(expected, actual.toString());
+    }
+
+    /**
+     * Same mid-stream line-wrap scenario as {@link #testEncodeWithDefaultFlags_longInput_wrapsMidStream()},
+     * but with the CRLF flag set, so the "insert '\r' before '\n'" branch (doCr == true) is exercised
+     * in the main full-groups loop, not just the DEFAULT (LF-only) path.
+     */
+    @Test
+    void testEncodeWithCrlfFlag_longInput_wrapsMidStreamWithCarriageReturn() {
+        byte[] input = new byte[70];
+        for (int i = 0; i < input.length; i++) {
+            input[i] = (byte) (i + 1);
+        }
+
+        byte[] result = Base64Util.encode(input, Base64Util.DEFAULT | Base64Util.CRLF);
+        String actual = new String(result);
+
+        long crlfCount = countOccurrences(actual, "\r\n");
+        assertEquals(2, crlfCount, "expect one mid-stream CRLF line-wrap plus the trailing CRLF");
+        assertFalse(actual.replace("\r\n", "").contains("\n"), "no bare LF should remain once CRLF is requested");
+    }
+
+    /**
+     * Same tail-completion-on-line-wrap-boundary scenario as
+     * {@link #testEncoderProcess_tailCompletionLandsOnLineWrapBoundary_matchesSingleShotEncode()},
+     * but with the CRLF flag set, so the "insert '\r' before '\n'" branch (doCr == true) is exercised
+     * inside completePendingTailGroup/encodeTwoLeftoverBytes/appendTrailingNewline too.
+     */
+    @Test
+    void testEncoderProcess_tailCompletionLandsOnLineWrapBoundaryWithCrlf_matchesSingleShotEncode() {
+        byte[] input = new byte[66];
+        for (int i = 0; i < input.length; i++) {
+            input[i] = (byte) (i + 1);
+        }
+        int flags = Base64Util.DEFAULT | Base64Util.CRLF;
+        String expected = new String(Base64Util.encode(input, flags));
+
+        Base64Util.Encoder encoder = new Base64Util.Encoder(flags, new byte[128]);
+        StringBuilder actual = new StringBuilder();
+        encoder.process(input, 0, 56, false);
+        actual.append(new String(encoder.output, 0, encoder.op));
+        encoder.process(input, 56, 10, true);
+        actual.append(new String(encoder.output, 0, encoder.op));
+
+        assertEquals(expected, actual.toString());
+        assertTrue(actual.toString().contains("\r\n"), "expect at least one CRLF line separator");
+    }
+
+    private static long countOccurrences(String haystack, String needle) {
+        long count = 0;
+        int index = 0;
+        while ((index = haystack.indexOf(needle, index)) != -1) {
+            count++;
+            index += needle.length();
+        }
+        return count;
+    }
+
 }

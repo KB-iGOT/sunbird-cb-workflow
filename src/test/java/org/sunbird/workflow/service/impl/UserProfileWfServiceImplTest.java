@@ -386,7 +386,7 @@ class UserProfileWfServiceImplTest {
         wfRequest.setApplicationId("appId");
         wfRequest.setWfId("wfId");
         wfRequest.setServiceName(Constants.PROFILE_SERVICE_NAME);
-        wfRequest.setUpdateFieldValues(List.of(new HashMap<>(Map.of(Constants.TO_VALUE, Map.of(Constants.NAME, "dept")))));
+        wfRequest.setUpdateFieldValues(List.of(new HashMap<>(Map.of(Constants.TO_VALUE, new HashMap<>(Map.of(Constants.NAME, "dept"))))));
 
         WfStatusEntity wfStatusEntity = new WfStatusEntity();
         wfStatusEntity.setCurrentStatus(Constants.APPROVED_STATE);
@@ -410,7 +410,7 @@ class UserProfileWfServiceImplTest {
         wfRequest.setApplicationId("appId");
         wfRequest.setWfId("wfId");
         wfRequest.setServiceName(Constants.PROFILE_SERVICE_NAME);
-        wfRequest.setUpdateFieldValues(List.of(new HashMap<>(Map.of(Constants.TO_VALUE, Map.of("other", "value")))));
+        wfRequest.setUpdateFieldValues(List.of(new HashMap<>(Map.of(Constants.TO_VALUE, new HashMap<>(Map.of("other", "value"))))));
 
         WfStatusEntity wfStatusEntity = new WfStatusEntity();
         wfStatusEntity.setCurrentStatus(Constants.APPROVED_STATE);
@@ -1441,7 +1441,7 @@ class UserProfileWfServiceImplTest {
         wfRequest.setApplicationId("appId");
         wfRequest.setWfId("wfId");
         wfRequest.setServiceName(Constants.USER_PROFILE_FLAG_SERVICE);
-        wfRequest.setUpdateFieldValues(List.of(new HashMap<>(Map.of(Constants.TO_VALUE, Map.of("other", "value")))));
+        wfRequest.setUpdateFieldValues(List.of(new HashMap<>(Map.of(Constants.TO_VALUE, new HashMap<>(Map.of("other", "value"))))));
 
         WfStatusEntity wfStatusEntity = new WfStatusEntity();
         wfStatusEntity.setCurrentStatus(Constants.PROCESSED_STATE);
