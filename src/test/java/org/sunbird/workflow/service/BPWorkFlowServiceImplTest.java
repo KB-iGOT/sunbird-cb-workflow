@@ -762,6 +762,90 @@ class BPWorkFlowServiceImplTest {
     }
 
     @Test
+    void testUpdateEnrolmentDetails_nonBlendedServiceName_usesDefaultEndpointAndSkipsReverseOnFailure() {
+        // state matches SEND_FOR_PC_APPROVAL but serviceName does NOT match BLENDED_PROGRAM_SERVICE_NAME,
+        // so isPcApprovalForBlendedProgram() is false even though the state half of its "&&" is true -
+        // every other updateEnrolmentDetails test in this class uses the blended-program combo, so this
+        // covers appendEnrolEndpoint's getAdminEnrolEndPoint() else-branch and confirms
+        // reverseIfPcApprovalForBlendedProgram correctly skips reverseApprovedRequest on failure.
+        wfRequest = new WfRequest();
+        wfRequest.setApplicationId("batch123");
+        wfRequest.setCourseId("course456");
+        wfRequest.setUserId("user789");
+        wfRequest.setServiceName("SOME_OTHER_SERVICE");
+        wfRequest.setState(Constants.SEND_FOR_PC_APPROVAL);
+        wfRequest.setWfId("wf-non-blended");
+        wfRequest.setCreatedOn(String.valueOf(new Date()));
+
+        Map<String, Object> batchDetails = new HashMap<>();
+        batchDetails.put(Constants.BATCH_ATTRIBUTES, "{\"currentBatchSize\":\"10\"}");
+        batchDetails.put(Constants.ENROLMENT_END_DATE, Instant.now());
+        batchDetails.put(Constants.START_DATE, Instant.now());
+        batchDetails.put(Constants.NAME, "Batch Name");
+
+        when(cassandraOperation.getRecordsByProperties(
+                eq(Constants.KEYSPACE_SUNBIRD_COURSES), eq(Constants.TABLE_COURSE_BATCH), anyMap(), anyList()))
+                .thenReturn(Collections.singletonList(batchDetails));
+        when(cassandraOperation.getRecordsByProperties(
+                eq(Constants.KEYSPACE_SUNBIRD_COURSES), eq(Constants.TABLE_ENROLMENT_BATCH_LOOKUP), anyMap(), anyList()))
+                .thenReturn(List.of(Map.of("active", true)));
+
+        when(configuration.getCourseServiceHost()).thenReturn("http://localhost/");
+        when(configuration.getAdminEnrolEndPoint()).thenReturn("enrol/default");
+
+        Map<String, Object> enrolResp = new HashMap<>();
+        enrolResp.put(Constants.RESPONSE_CODE, "ERROR");
+        enrolResp.put(Constants.PARAMS, Map.of(Constants.ERROR_MESSAGE, "Enroll failed"));
+        when(requestServiceImpl.fetchResultUsingPost(any(), any(), eq(Map.class), any(HashMap.class)))
+                .thenReturn(enrolResp);
+
+        bpWorkFlowService.updateEnrolmentDetails(wfRequest);
+
+        verify(requestServiceImpl).fetchResultUsingPost(any(), any(), eq(Map.class), any(HashMap.class));
+        // Not a PC-approval-for-blended-program request, so reverseApprovedRequest must never run.
+        verify(wfStatusRepo, never()).findByApplicationIdAndWfId(any(), any());
+    }
+
+    @Test
+    void testUpdateEnrolmentDetails_nonPcApprovalState_usesDefaultEnrolEndpoint() {
+        // state does NOT match SEND_FOR_PC_APPROVAL at all, covering isPcApprovalForBlendedProgram's
+        // first (state) condition's false outcome directly (every other test in this class leaves it true).
+        wfRequest = new WfRequest();
+        wfRequest.setApplicationId("batch123");
+        wfRequest.setCourseId("course456");
+        wfRequest.setUserId("user789");
+        wfRequest.setServiceName(Constants.BLENDED_PROGRAM_SERVICE_NAME);
+        wfRequest.setState(Constants.SEND_FOR_MDO_APPROVAL);
+        wfRequest.setCreatedOn(String.valueOf(new Date()));
+
+        Map<String, Object> batchDetails = new HashMap<>();
+        batchDetails.put(Constants.BATCH_ATTRIBUTES, "{\"currentBatchSize\":\"10\"}");
+        batchDetails.put(Constants.ENROLMENT_END_DATE, Instant.now());
+        batchDetails.put(Constants.START_DATE, Instant.now());
+        batchDetails.put(Constants.NAME, "Batch Name");
+
+        when(cassandraOperation.getRecordsByProperties(
+                eq(Constants.KEYSPACE_SUNBIRD_COURSES), eq(Constants.TABLE_COURSE_BATCH), anyMap(), anyList()))
+                .thenReturn(Collections.singletonList(batchDetails));
+        when(cassandraOperation.getRecordsByProperties(
+                eq(Constants.KEYSPACE_SUNBIRD_COURSES), eq(Constants.TABLE_ENROLMENT_BATCH_LOOKUP), anyMap(), anyList()))
+                .thenReturn(List.of(Map.of("active", true)));
+
+        when(configuration.getCourseServiceHost()).thenReturn("http://localhost/");
+        when(configuration.getAdminEnrolEndPoint()).thenReturn("enrol/default");
+
+        Map<String, Object> enrolResp = new HashMap<>();
+        enrolResp.put(Constants.RESPONSE_CODE, "OK");
+        when(requestServiceImpl.fetchResultUsingPost(any(), any(), eq(Map.class), any(HashMap.class)))
+                .thenReturn(enrolResp);
+
+        bpWorkFlowService.updateEnrolmentDetails(wfRequest);
+
+        verify(requestServiceImpl).fetchResultUsingPost(any(), any(), eq(Map.class), any(HashMap.class));
+        verify(wfStatusRepo, never()).findByApplicationIdAndWfId(any(), any());
+    }
+
+    @Test
     void testBlendedProgramUserSearch() {
         String userId = "user1";
         SearchCriteria criteria = new SearchCriteria();
@@ -982,6 +1066,43 @@ class BPWorkFlowServiceImplTest {
         assertEquals(HttpStatus.OK, response.getResponseCode());
         assertEquals(1, response.getResult().get(Constants.COUNT));
         assertNotNull(response.getResult().get(Constants.CONTENT));
+    }
+
+    @Test
+    void testReadStats_unrecognizedWfStatus_hitsDefaultSwitchBranch() {
+        // tallyBlendedProgramStatusCounts' switch only has its SEND_FOR_PC_APPROVAL/REJECTED/APPROVED
+        // cases exercised elsewhere in this class; nothing exercises its "default: break;" case, so
+        // feed it a status string that matches none of the named cases.
+        Map<String, Object> requestBody = Map.of(Constants.COURSE_ID_LIST, List.of(COURSE_ID));
+        Map<String, Object> input = Map.of(Constants.REQUEST, requestBody);
+
+        Instant futureDate = Instant.now().plusSeconds(86400);
+        Map<String, Object> courseBatch = new HashMap<>();
+        courseBatch.put(Constants.END_DATE, futureDate);
+        courseBatch.put(Constants.COURSE_ID_KEY, COURSE_ID);
+        courseBatch.put(Constants.BATCH_ID_KEY, BATCH_ID);
+
+        when(cassandraOperation.getRecordsByProperties(
+                eq(Constants.KEYSPACE_SUNBIRD_COURSES), eq(Constants.TABLE_COURSE_BATCH), anyMap(), anyList()
+        )).thenReturn(List.of(courseBatch));
+
+        WfStatusEntity unknownStatus = new WfStatusEntity();
+        unknownStatus.setCurrentStatus("SOME_UNRECOGNIZED_STATUS");
+
+        when(wfStatusRepo.findByServiceNameAndApplicationId(
+                Constants.BLENDED_PROGRAM_SERVICE_NAME, BATCH_ID))
+                .thenReturn(List.of(unknownStatus));
+
+        Response response = bpWorkFlowService.readStats(input);
+
+        assertEquals(HttpStatus.OK, response.getResponseCode());
+        Map<String, Object> courseStats = (Map<String, Object>) ((Collection<?>) response.getResult().get(Constants.CONTENT))
+                .iterator().next();
+        Map<?, ?> respBatchDetailsMap = (Map<?, ?>) courseStats.get(Constants.BATCH_DETAILS_KEY);
+        Map<?, ?> batchDetail = (Map<?, ?>) respBatchDetailsMap.values().iterator().next();
+        assertEquals(0L, batchDetail.get(Constants.NEW_REQUEST_COUNT));
+        assertEquals(0L, batchDetail.get(Constants.LEARNER_COUNT));
+        assertEquals(0L, batchDetail.get(Constants.REJECTED_COUNT));
     }
 
     @Test
@@ -1511,8 +1632,29 @@ class BPWorkFlowServiceImplTest {
     private void stubBatchAttributes(long startOffsetSeconds, int currentBatchSize, String batchName) {
         Map<String, Object> batchAttr = new HashMap<>();
         batchAttr.put(Constants.BATCH_ATTRIBUTES, "{\"currentBatchSize\":\"" + currentBatchSize + "\"}");
-        batchAttr.put(Constants.START_DATE, Date.from(Instant.now().plusSeconds(startOffsetSeconds)));
+        // buildBatchAttributesResult casts this value directly to Instant, so it must be stored as
+        // an Instant here (not a Date) or every caller of getCurrentBatchAttributes would blow up
+        // with a ClassCastException the moment this stub is actually wired up.
+        batchAttr.put(Constants.START_DATE, Instant.now().plusSeconds(startOffsetSeconds));
         batchAttr.put(Constants.NAME, batchName);
+
+        // NOTE: previously this method built `batchAttr` and then threw it away without ever
+        // stubbing anything, so every caller fell through to Cassandra returning an empty list
+        // (the @BeforeEach default), which in turn made configuration.getBpBatchFullValidationExcludeStates()
+        // the next unstubbed call encountered - an NPE on the subsequent `.contains(...)` call that was
+        // silently swallowed by nominateUsers' own outer catch-all. Both are fixed here so each
+        // caller's test actually reaches its named branch instead of always landing on
+        // INTERNAL_SERVER_ERROR for the wrong reason.
+        // lenient(): a couple of nominateUsers scenarios (e.g. an unrecognized wfApproveType) return
+        // early via the switch's default case before ever reaching batch validation, so these two
+        // stubs are legitimately unused for them.
+        lenient().when(cassandraOperation.getRecordsByProperties(
+                eq(Constants.KEYSPACE_SUNBIRD_COURSES),
+                eq(Constants.TABLE_COURSE_BATCH),
+                anyMap(),
+                anyList()))
+                .thenReturn(List.of(batchAttr));
+        lenient().when(configuration.getBpBatchFullValidationExcludeStates()).thenReturn(List.of());
     }
 
     @Test
@@ -1524,9 +1666,16 @@ class BPWorkFlowServiceImplTest {
                 .thenReturn(Map.of("wfApprovalType", Constants.ONE_STEP_PC_APPROVAL, "primaryCategory", "Course"));
 
         stubBatchAttributes(3600L, 10, "Batch Conflict");
+        // Force nominateSingleUser's own scheduleConflictCheck(wfRequest) branch to true so this
+        // test actually reaches its named SCHEDULE_CONFLICT early-return instead of silently
+        // falling through to the outer catch-all (the bug this test used to hide).
+        doReturn(true).when(bpWorkFlowService).scheduleConflictCheck(any());
 
         Map<?, ?> resp = bpWorkFlowService.nominateUsers(root, ORG, "actor-conflict", request).getResult();
-        assertEquals(HttpStatus.INTERNAL_SERVER_ERROR, resp.get(Constants.STATUS));
+        assertEquals(HttpStatus.OK, resp.get(Constants.STATUS));
+        List<?> data = (List<?>) resp.get(Constants.DATA);
+        Map<?, ?> userResp = (Map<?, ?>) data.get(0);
+        assertEquals("SCHEDULE_CONFLICT", userResp.get(Constants.STATUS));
     }
 
     @Test
@@ -1542,7 +1691,10 @@ class BPWorkFlowServiceImplTest {
         stubBatchAttributes(-3600L, 10, "Batch Start Invalid");
 
         Map<?, ?> resp = bpWorkFlowService.nominateUsers(root, ORG, "actor-start", request).getResult();
-        assertEquals(HttpStatus.INTERNAL_SERVER_ERROR, resp.get(Constants.STATUS));
+        assertEquals(HttpStatus.OK, resp.get(Constants.STATUS));
+        List<?> data = (List<?>) resp.get(Constants.DATA);
+        Map<?, ?> userResp = (Map<?, ?>) data.get(0);
+        assertEquals(Constants.BATCH_START_DATE_ERROR, userResp.get(Constants.STATUS));
     }
 
     @Test
@@ -1553,11 +1705,17 @@ class BPWorkFlowServiceImplTest {
         when(contentReadService.getServiceNameDetails("course-program"))
                 .thenReturn(Map.of("wfApprovalType", Constants.ONE_STEP_PC_APPROVAL, "primaryCategory", "Course"));
 
-        // batch full -> currentBatchSize equals some limit (simulate full check)
-        stubBatchAttributes(3600L, 200, "Batch Full"); // large number to trigger "full" in validation
+        // Batch start date is valid (future); force the approved-user count above the batch's
+        // capacity so validateBatchEnrolment's own size check is what fails, independent of the
+        // Cassandra-derived currentBatchSize arithmetic.
+        stubBatchAttributes(3600L, 1, "Batch Full");
+        doReturn(5).when(bpWorkFlowService).getTotalApprovedUserCount(any());
 
         Map<?, ?> resp = bpWorkFlowService.nominateUsers(root, ORG, "actor-full", request).getResult();
-        assertEquals(HttpStatus.INTERNAL_SERVER_ERROR, resp.get(Constants.STATUS));
+        assertEquals(HttpStatus.OK, resp.get(Constants.STATUS));
+        List<?> data = (List<?>) resp.get(Constants.DATA);
+        Map<?, ?> userResp = (Map<?, ?>) data.get(0);
+        assertEquals(Constants.BATCH_SIZE_ERROR, userResp.get(Constants.STATUS));
     }
 
     @Test
@@ -1568,15 +1726,54 @@ class BPWorkFlowServiceImplTest {
         when(contentReadService.getServiceNameDetails("course1"))
                 .thenReturn(Map.of("wfApprovalType", Constants.ONE_STEP_PC_APPROVAL, "primaryCategory", "Course"));
 
-        // simulate existing active workflow for this user -> service should mark ALREADY_EXISTS
-        WfStatusEntity existing = new WfStatusEntity();
-        existing.setWfId("existing-wf");
-
         // batch valid
         stubBatchAttributes(3600L, 10, "Batch Exists");
 
+        // simulate an existing active enrollment for this user/course -> nominateSingleUser should
+        // mark ALREADY_EXISTS via getActiveEnrollmentForUserAndCourse, rather than this test
+        // relying on an unused local WfStatusEntity that was never actually stubbed anywhere.
+        when(cassandraOperation.getRecordsByProperties(
+                eq(Constants.KEYSPACE_SUNBIRD_COURSES),
+                eq(Constants.USER_ENROLMENTS_V2),
+                anyMap(),
+                anyList()))
+                .thenReturn(List.of(Map.of(Constants.ACTIVE, true)));
+
         Map<?, ?> resp = bpWorkFlowService.nominateUsers(root, ORG, "actor-exists", request).getResult();
-        assertEquals(HttpStatus.INTERNAL_SERVER_ERROR, resp.get(Constants.STATUS));
+        assertEquals(HttpStatus.OK, resp.get(Constants.STATUS));
+        List<?> data = (List<?>) resp.get(Constants.DATA);
+        Map<?, ?> userResp = (Map<?, ?>) data.get(0);
+        assertEquals(Constants.ALREADY_EXISTS, userResp.get(Constants.STATUS));
+    }
+
+    @Test
+    void testNominateUsers_kafkaPublishFails_stillCompletesApprovalAndLogsError() {
+        String userId = "user-kafka-fail";
+        Map<String, Object> request = buildRequest("course-kafka", "batch-kafka", List.of(userId), "Dept Kafka");
+
+        // Deliberately omit "primaryCategory" so context.primaryCategory() is null, covering the
+        // false branch of nominateSingleUser's `StringUtils.isNotEmpty(context.primaryCategory())`
+        // guard (every other nominateUsers test supplies a non-blank primaryCategory).
+        when(contentReadService.getServiceNameDetails("course-kafka"))
+                .thenReturn(Map.of("wfApprovalType", Constants.ONE_STEP_MDO_APPROVAL));
+
+        stubBatchAttributes(3600L, 10, "Batch Kafka");
+
+        when(configuration.getWorkFlowNotificationTopic()).thenReturn("notif-topic");
+        // The first push throws, so the second push's own topic lookup (getWorkflowApplicationTopic)
+        // is never reached - deliberately not stubbed here.
+        doThrow(new RuntimeException("kafka down")).when(producer).push(eq("notif-topic"), any());
+
+        Map<?, ?> resp = bpWorkFlowService.nominateUsers(root, ORG, "actor-kafka", request).getResult();
+
+        assertEquals(HttpStatus.OK, resp.get(Constants.STATUS));
+        List<?> data = (List<?>) resp.get(Constants.DATA);
+        Map<?, ?> userResp = (Map<?, ?>) data.get(0);
+        // Kafka publishing failures are caught and logged inside nominateSingleUser without
+        // aborting the nomination itself, so the user should still come back APPROVED.
+        assertEquals(Constants.APPROVED, userResp.get("status"));
+        verify(producer).push(eq("notif-topic"), any());
+        verify(producer, never()).push(eq("app-topic"), any());
     }
 
     @Test
@@ -1855,6 +2052,25 @@ class BPWorkFlowServiceImplTest {
     }
 
     @Test
+    void testGetCurrentBatchAttributes_batchAttributesJsonIsLiteralNull_defaultsEverything() {
+        // Jackson's readValue("null", ...) returns an actual null Map (not an empty one), so
+        // buildBatchAttributesResult's own `batchAttributes != null` guard is otherwise always true
+        // across every other test in this class - this is the only way to exercise its false outcome,
+        // which also short-circuits the batchName ternary's own `batchAttributes != null` check.
+        Map<String, Object> courseBatch = new HashMap<>();
+        courseBatch.put(Constants.BATCH_ATTRIBUTES, "null");
+        courseBatch.put(Constants.NAME, "Should Be Ignored");
+        when(cassandraOperation.getRecordsByProperties(
+                eq(Constants.KEYSPACE_SUNBIRD_COURSES), eq(Constants.TABLE_COURSE_BATCH), anyMap(), anyList()))
+                .thenReturn(List.of(courseBatch));
+
+        Map<String, Object> result = bpWorkFlowService.getCurrentBatchAttributes("batch1", "course1");
+
+        assertEquals(0, result.get(Constants.CURRENT_BATCH_SIZE));
+        assertEquals("", result.get(Constants.BATCH_NAME));
+    }
+
+    @Test
     void testUpdateEnrolmentDetails_nullResponse_logsNoResponseAndReverses() {
         wfRequest = new WfRequest();
         wfRequest.setApplicationId("batch123");
@@ -2106,6 +2322,62 @@ class BPWorkFlowServiceImplTest {
         List<Map<String, Object>> result = bpWorkFlowService.getCourseBatchDetails(Collections.emptyList());
 
         assertTrue(result.isEmpty());
+    }
+
+    @Test
+    void testGetCourseBatchDetails_filtersNullMissingAndNullEndDateEntries() {
+        // getCourseBatchDetails' own result-filtering lambda short-circuits on 3 conditions
+        // (item != null, item.containsKey("end_date"), item.get("end_date") != null); the only
+        // other test for this method exercises just the all-true combination, so exercise the
+        // other 3 outcomes here: a null list entry, an entry missing the key entirely, and an
+        // entry with the key present but mapped to an explicit null, alongside one valid entry.
+        List<Map<String, Object>> userEnrollmentBatchDetailsList = List.of(
+                Map.of(Constants.COURSE_ID, "course1", Constants.BATCH_ID, "batch1")
+        );
+
+        List<Map<String, Object>> cassandraResult = new ArrayList<>();
+        cassandraResult.add(null);
+        cassandraResult.add(new HashMap<>()); // missing "end_date" key entirely
+        Map<String, Object> explicitNullEndDate = new HashMap<>();
+        explicitNullEndDate.put("end_date", null);
+        cassandraResult.add(explicitNullEndDate);
+        Map<String, Object> valid = new HashMap<>();
+        valid.put("end_date", Instant.now());
+        cassandraResult.add(valid);
+
+        when(cassandraOperation.getRecordsByProperties(
+                eq(Constants.KEYSPACE_SUNBIRD_COURSES), eq(Constants.TABLE_COURSE_BATCH), anyMap(), anyList()))
+                .thenReturn(cassandraResult);
+
+        List<Map<String, Object>> result = bpWorkFlowService.getCourseBatchDetails(userEnrollmentBatchDetailsList);
+
+        assertEquals(1, result.size());
+        assertSame(valid, result.get(0));
+    }
+
+    @Test
+    void testGetTotalApprovedUserCount_filtersNullMissingAndFalseActiveEntries() {
+        // getTotalApprovedUserCount's own filter has the same 3-condition short-circuit shape
+        // (item != null, item.containsKey("active"), (boolean) item.get("active")); every other
+        // test that exercises this method indirectly only ever supplies items that are either
+        // all-true or missing the "active" key outright, so directly exercise a null entry and an
+        // explicit active=false entry here too, alongside one counted active=true entry.
+        WfRequest request = new WfRequest();
+        request.setApplicationId("batch-count");
+
+        List<Map<String, Object>> lookupResult = new ArrayList<>();
+        lookupResult.add(null);
+        lookupResult.add(Map.of("someOtherKey", "x")); // missing "active" key entirely
+        lookupResult.add(Map.of("active", false));
+        lookupResult.add(Map.of("active", true));
+
+        when(cassandraOperation.getRecordsByProperties(
+                eq(Constants.KEYSPACE_SUNBIRD_COURSES), eq(Constants.TABLE_ENROLMENT_BATCH_LOOKUP), anyMap(), anyList()))
+                .thenReturn(lookupResult);
+
+        int result = bpWorkFlowService.getTotalApprovedUserCount(request);
+
+        assertEquals(1, result);
     }
 
     @Test
