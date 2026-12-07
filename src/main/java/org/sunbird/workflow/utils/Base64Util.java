@@ -640,7 +640,7 @@ public class Base64Util {
         private void completePendingTailGroup(byte[] input, int len, byte[] alphabet, byte[] output, int[] cursor) {
             int p = cursor[0];
             int op = cursor[1];
-            int count = cursor[2];
+            int groupCount = cursor[2];
             int v = -1;
 
             switch (tailLen) {
@@ -678,22 +678,22 @@ public class Base64Util {
                 output[op++] = alphabet[(v >> 12) & 0x3f];
                 output[op++] = alphabet[(v >> 6) & 0x3f];
                 output[op++] = alphabet[v & 0x3f];
-                if (--count == 0) {
+                if (--groupCount == 0) {
                     if (doCr) output[op++] = '\r';
                     output[op++] = '\n';
-                    count = LINE_GROUPS;
+                    groupCount = LINE_GROUPS;
                 }
             }
 
             cursor[0] = p;
             cursor[1] = op;
-            cursor[2] = count;
+            cursor[2] = groupCount;
         }
 
         private void encodeFullGroups(byte[] input, int len, byte[] alphabet, byte[] output, int[] cursor) {
             int p = cursor[0];
             int op = cursor[1];
-            int count = cursor[2];
+            int groupCount = cursor[2];
 
             while (p + 3 <= len) {
                 int v = ((input[p] & 0xff) << 16) |
@@ -705,58 +705,77 @@ public class Base64Util {
                 output[op + 3] = alphabet[v & 0x3f];
                 p += 3;
                 op += 4;
-                if (--count == 0) {
+                if (--groupCount == 0) {
                     if (doCr) output[op++] = '\r';
                     output[op++] = '\n';
-                    count = LINE_GROUPS;
+                    groupCount = LINE_GROUPS;
                 }
             }
 
             cursor[0] = p;
             cursor[1] = op;
-            cursor[2] = count;
+            cursor[2] = groupCount;
         }
 
         private void finishEncoding(byte[] input, int len, byte[] alphabet, byte[] output, int[] cursor) {
             int p = cursor[0];
             int op = cursor[1];
-            int count = cursor[2];
+            int groupCount = cursor[2];
 
             if (p - tailLen == len - 1) {
-                int t = 0;
-                int v = ((tailLen > 0 ? tail[t++] : input[p++]) & 0xff) << 4;
-                tailLen -= t;
-                output[op++] = alphabet[(v >> 6) & 0x3f];
-                output[op++] = alphabet[v & 0x3f];
-                if (doPadding) {
-                    output[op++] = '=';
-                    output[op++] = '=';
-                }
-                if (doNewline) {
-                    if (doCr) output[op++] = '\r';
-                    output[op++] = '\n';
-                }
+                encodeOneLeftoverByte(input, alphabet, output, cursor);
             } else if (p - tailLen == len - 2) {
-                int t = 0;
-                int v = (((tailLen > 1 ? tail[t++] : input[p++]) & 0xff) << 10) |
-                        (((tailLen > 0 ? tail[t++] : input[p++]) & 0xff) << 2);
-                tailLen -= t;
-                output[op++] = alphabet[(v >> 12) & 0x3f];
-                output[op++] = alphabet[(v >> 6) & 0x3f];
-                output[op++] = alphabet[v & 0x3f];
-                if (doPadding) {
-                    output[op++] = '=';
-                }
-                if (doNewline) {
-                    if (doCr) output[op++] = '\r';
-                    output[op++] = '\n';
-                }
-            } else if (doNewline && op > 0 && count != LINE_GROUPS) {
+                encodeTwoLeftoverBytes(input, alphabet, output, cursor);
+            } else if (doNewline && op > 0 && groupCount != LINE_GROUPS) {
+                appendTrailingNewline(output, cursor);
+            }
+        }
+
+        private void encodeOneLeftoverByte(byte[] input, byte[] alphabet, byte[] output, int[] cursor) {
+            int p = cursor[0];
+            int op = cursor[1];
+            int t = 0;
+            int v = ((tailLen > 0 ? tail[t++] : input[p++]) & 0xff) << 4;
+            tailLen -= t;
+            output[op++] = alphabet[(v >> 6) & 0x3f];
+            output[op++] = alphabet[v & 0x3f];
+            if (doPadding) {
+                output[op++] = '=';
+                output[op++] = '=';
+            }
+            if (doNewline) {
                 if (doCr) output[op++] = '\r';
                 output[op++] = '\n';
             }
-
             cursor[0] = p;
+            cursor[1] = op;
+        }
+
+        private void encodeTwoLeftoverBytes(byte[] input, byte[] alphabet, byte[] output, int[] cursor) {
+            int p = cursor[0];
+            int op = cursor[1];
+            int t = 0;
+            int v = (((tailLen > 1 ? tail[t++] : input[p++]) & 0xff) << 10) |
+                    (((tailLen > 0 ? tail[t++] : input[p++]) & 0xff) << 2);
+            tailLen -= t;
+            output[op++] = alphabet[(v >> 12) & 0x3f];
+            output[op++] = alphabet[(v >> 6) & 0x3f];
+            output[op++] = alphabet[v & 0x3f];
+            if (doPadding) {
+                output[op++] = '=';
+            }
+            if (doNewline) {
+                if (doCr) output[op++] = '\r';
+                output[op++] = '\n';
+            }
+            cursor[0] = p;
+            cursor[1] = op;
+        }
+
+        private void appendTrailingNewline(byte[] output, int[] cursor) {
+            int op = cursor[1];
+            if (doCr) output[op++] = '\r';
+            output[op++] = '\n';
             cursor[1] = op;
         }
 

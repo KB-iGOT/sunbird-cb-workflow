@@ -207,4 +207,82 @@ class Base64UtilTest {
         assertEquals("", encoded);
     }
 
+    /**
+     * Covers the "exact multiple of 3 bytes, newlines enabled, no leftover bytes" branch:
+     * a trailing newline is appended with no padding characters.
+     */
+    @Test
+    void testEncodeWithDefaultFlags_exactMultipleOfThreeBytes_appendsTrailingNewlineWithoutPadding() {
+        byte[] input = {1, 2, 3, 4, 5, 6};
+        byte[] result = Base64Util.encode(input, Base64Util.DEFAULT);
+
+        String actual = new String(result);
+        assertFalse(actual.contains("="), "no padding expected for an exact multiple of 3 bytes");
+        assertTrue(actual.endsWith("\n"), "a trailing newline is still expected");
+    }
+
+    /**
+     * Covers the tail-carry-over branches in the Encoder (tailLen == 1 and tailLen == 2 at the
+     * top of process()), which a single-shot Base64Util.encode() call never reaches since it
+     * always invokes process() exactly once with finish=true. Feeding the input one byte at a
+     * time across repeated process() calls forces bytes to be buffered in Encoder.tail and
+     * carried into the next call, exactly like real streaming usage would.
+     */
+    @Test
+    void testEncoderProcess_streamedOneByteAtATime_matchesSingleShotEncode() {
+        byte[] input = "Hello, World!".getBytes(StandardCharsets.UTF_8); // 13 bytes, 13 % 3 == 1
+        String expected = new String(Base64Util.encode(input, Base64Util.NO_WRAP));
+
+        Base64Util.Encoder encoder = new Base64Util.Encoder(Base64Util.NO_WRAP, new byte[32]);
+        StringBuilder actual = new StringBuilder();
+        for (int i = 0; i < input.length; i++) {
+            encoder.process(input, i, 1, false);
+            actual.append(new String(encoder.output, 0, encoder.op));
+        }
+        encoder.process(input, input.length, 0, true);
+        actual.append(new String(encoder.output, 0, encoder.op));
+
+        assertEquals(expected, actual.toString());
+    }
+
+    /**
+     * Covers the tailLen == 1 success path at the top of process() (a 1-byte tail completed by
+     * >= 2 new bytes arriving in the same call), which requires a specific multi-call feed shape:
+     * one byte, then several more in a single later call. A one-byte-at-a-time feed never
+     * provides 2 new bytes in the same call, so it cannot reach this branch.
+     */
+    @Test
+    void testEncoderProcess_oneByteThenRestInOneChunk_matchesSingleShotEncode() {
+        byte[] input = "Hello, World!".getBytes(StandardCharsets.UTF_8);
+        String expected = new String(Base64Util.encode(input, Base64Util.NO_WRAP));
+
+        Base64Util.Encoder encoder = new Base64Util.Encoder(Base64Util.NO_WRAP, new byte[32]);
+        StringBuilder actual = new StringBuilder();
+        encoder.process(input, 0, 1, false);
+        actual.append(new String(encoder.output, 0, encoder.op));
+        encoder.process(input, 1, input.length - 1, true);
+        actual.append(new String(encoder.output, 0, encoder.op));
+
+        assertEquals(expected, actual.toString());
+    }
+
+    /**
+     * Covers the mid-stream line-wrap branch (a '\n' is inserted and the line-group counter reset
+     * partway through encoding, not just at the very end), which only fires once more than
+     * LINE_GROUPS (19) groups of 3 bytes - i.e. more than 57 bytes - are encoded in one call.
+     */
+    @Test
+    void testEncodeWithDefaultFlags_longInput_wrapsMidStream() {
+        byte[] input = new byte[70];
+        for (int i = 0; i < input.length; i++) {
+            input[i] = (byte) (i + 1);
+        }
+
+        byte[] result = Base64Util.encode(input, Base64Util.DEFAULT);
+        String actual = new String(result);
+
+        long newlineCount = actual.chars().filter(c -> c == '\n').count();
+        assertEquals(2, newlineCount, "expect one mid-stream line-wrap newline plus the trailing newline");
+    }
+
 }
