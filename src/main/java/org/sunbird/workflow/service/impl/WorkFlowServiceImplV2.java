@@ -1,6 +1,5 @@
 package org.sunbird.workflow.service.impl;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -75,8 +74,6 @@ public class WorkFlowServiceImplV2 implements WorkFlowServiceV2 {
         List<Object> data = new ArrayList<>();
 
         try {
-            String modifiedBy = "";
-            String role = "";
             String requestUserid = accessTokenValidator.fetchUserIdFromAccessToken(userToken);
             if(StringUtils.isEmpty(requestUserid)){
                 response.setResponseCode(HttpStatus.UNAUTHORIZED);
@@ -84,78 +81,104 @@ public class WorkFlowServiceImplV2 implements WorkFlowServiceV2 {
             }
 
             Object rawRequest = requestBody.get(Constants.REQUEST);
-            if (rawRequest instanceof List) {
-                List<WfRequest> wfRequestList = mapper.convertValue(rawRequest, new TypeReference<List<WfRequest>>() {
-                });
-                logger.debug("Received {} workflow requests", wfRequestList.size());
-
-                Map<String, List<WfRequest>> wfRequestsGroupedByUserId = wfRequestList.stream()
-                        .filter(wfRequest -> wfRequest.getUserId() != null)
-                        .collect(Collectors.groupingBy(WfRequest::getUserId));
-
-                String serviceName = wfRequestList.stream()
-                        .map(WfRequest::getServiceName)
-                        .filter(wfServiceName -> wfServiceName != null && !wfServiceName.isEmpty())
-                        .findFirst()
-                        .orElse(null);
-
-                if (!StringUtils.isEmpty(serviceName)) {
-                    for (String userId : wfRequestsGroupedByUserId.keySet()) {
-                        logger.info("Processing workflow requests for userId: {}", userId);
-
-                        List<Object> wfRequestsForEvent = new ArrayList<>();
-                        for (WfRequest wfRequest : wfRequestsGroupedByUserId.get(userId)) {
-                            logger.debug("Processing workflow request with wfId: {}", wfRequest.getWfId());
-                            Map<String, Object> responseData = new HashMap<>();
-                            try {
-                                if (!StringUtils.isEmpty(wfRequest.getServiceName())) {
-                                    if (StringUtils.isEmpty(wfRequest.getWfId()) &&
-                                            wfRequest.getServiceName().equalsIgnoreCase(Constants.PROFILE_SERVICE_NAME)) {
-
-                                        if (handleProfileServiceWorkflow(wfRequest, responseData)) {
-                                            logger.warn("Same Profile approval request is already in workflow for request ID: {}", wfRequest.getWfId());
-                                            break;
-                                        }
-                                    }
-                                    Map<String, String> changeStatusResponse = changeStatus(rootOrg, org, wfRequest, modifiedBy, role, userToken);
-                                    String changedStatus = changeStatusResponse.get(Constants.STATUS);
-                                    logger.info("Changed status to '{}' for workflow ID: {}", changedStatus, changeStatusResponse.get(Constants.WF_ID_CONSTANT));
-
-                                    responseData.put(Constants.STATUS, changedStatus);
-                                    responseData.put(Constants.WF_ID_CONSTANT, changeStatusResponse.get(Constants.WF_ID_CONSTANT));
-                                }
-                                wfRequestsForEvent.add(wfRequest);
-
-                                logger.info("sending notification request from here v2:{}",wfRequest);
-
-                            } catch (Exception e) {
-                                logger.error("Error processing workflow request ID: {}", wfRequest.getWfId(), e);
-                                responseData.put(Constants.STATUS, Constants.FAILED);
-                                responseData.put(Constants.ERROR_MESSAGE, e.getMessage());
-                                responseData.put(Constants.WF_ID_CONSTANT, !StringUtils.isEmpty(wfRequest.getWfId()) ? wfRequest.getWfId() : "");
-                            }
-                            data.add(responseData);
-                        }
-                        if (!CollectionUtils.isEmpty(wfRequestsForEvent)) {
-                            pushWorkflowEvents(serviceName, userId, wfRequestsForEvent, userToken);
-                        }
-                        logger.info("Completed workflowTransition successfully for userId: {}", userId);
-                    }
-                    handlePostWorkflowNotification(wfRequestList.get(0));
-                    response.put(Constants.MESSAGE, Constants.SUCCESS);
-                    response.put(Constants.DATA, data);
-                    response.put(Constants.STATUS, HttpStatus.OK);
-                } else {
-                    handleInvalidDataType(rawRequest, data, response);
-                }
-            } else {
+            if (!(rawRequest instanceof List)) {
                 handleInvalidDataType(rawRequest, data, response);
+                return response;
             }
+
+            List<WfRequest> wfRequestList = mapper.convertValue(rawRequest, new TypeReference<List<WfRequest>>() {
+            });
+            logger.debug("Received {} workflow requests", wfRequestList.size());
+
+            String serviceName = resolvePrimaryServiceName(wfRequestList);
+            if (!StringUtils.hasLength(serviceName)) {
+                handleInvalidDataType(rawRequest, data, response);
+                return response;
+            }
+
+            Map<String, List<WfRequest>> wfRequestsGroupedByUserId = groupRequestsByUserId(wfRequestList);
+            for (Map.Entry<String, List<WfRequest>> userEntry : wfRequestsGroupedByUserId.entrySet()) {
+                processUserWorkflowRequests(rootOrg, org, userEntry.getKey(), userEntry.getValue(),
+                        serviceName, userToken, data);
+            }
+
+            handlePostWorkflowNotification(wfRequestList.get(0));
+            response.put(Constants.MESSAGE, Constants.SUCCESS);
+            response.put(Constants.DATA, data);
+            response.put(Constants.STATUS, HttpStatus.OK);
         } catch (Exception e) {
             logger.error("Error in workflowTransition for rootOrg: {}, org: {}", rootOrg, org, e);
             handleProcessingError(data, response);
         }
         return response;
+    }
+
+    private String resolvePrimaryServiceName(List<WfRequest> wfRequestList) {
+        return wfRequestList.stream()
+                .map(WfRequest::getServiceName)
+                .filter(wfServiceName -> wfServiceName != null && !wfServiceName.isEmpty())
+                .findFirst()
+                .orElse(null);
+    }
+
+    private Map<String, List<WfRequest>> groupRequestsByUserId(List<WfRequest> wfRequestList) {
+        return wfRequestList.stream()
+                .filter(wfRequest -> wfRequest.getUserId() != null)
+                .collect(Collectors.groupingBy(WfRequest::getUserId));
+    }
+
+    private void processUserWorkflowRequests(String rootOrg, String org, String userId, List<WfRequest> userWfRequests,
+                                               String serviceName, String userToken, List<Object> data) {
+        logger.info("Processing workflow requests for userId: {}", userId);
+
+        List<Object> wfRequestsForEvent = new ArrayList<>();
+        for (WfRequest wfRequest : userWfRequests) {
+            boolean continueProcessing = processSingleWfRequest(rootOrg, org, wfRequest, wfRequestsForEvent, data);
+            if (!continueProcessing) {
+                // A duplicate pending profile request was found; stop processing further items for this user.
+                break;
+            }
+        }
+        if (!CollectionUtils.isEmpty(wfRequestsForEvent)) {
+            pushWorkflowEvents(serviceName, userId, wfRequestsForEvent, userToken);
+        }
+        logger.info("Completed workflowTransition successfully for userId: {}", userId);
+    }
+
+    private boolean processSingleWfRequest(String rootOrg, String org, WfRequest wfRequest,
+                                            List<Object> wfRequestsForEvent, List<Object> data) {
+        logger.debug("Processing workflow request with wfId: {}", wfRequest.getWfId());
+        Map<String, Object> responseData = new HashMap<>();
+
+        try {
+            if (StringUtils.hasLength(wfRequest.getServiceName())) {
+                if (isNewPendingProfileRequest(wfRequest) && handleProfileServiceWorkflow(wfRequest, responseData)) {
+                    logger.warn("Same Profile approval request is already in workflow for request ID: {}", wfRequest.getWfId());
+                    return false;
+                }
+                Map<String, String> changeStatusResponse = changeStatus(rootOrg, org, wfRequest, "", "");
+                String changedStatus = changeStatusResponse.get(Constants.STATUS);
+                logger.info("Changed status to '{}' for workflow ID: {}", changedStatus, changeStatusResponse.get(Constants.WF_ID_CONSTANT));
+
+                responseData.put(Constants.STATUS, changedStatus);
+                responseData.put(Constants.WF_ID_CONSTANT, changeStatusResponse.get(Constants.WF_ID_CONSTANT));
+            }
+            wfRequestsForEvent.add(wfRequest);
+
+            logger.info("sending notification request from here v2:{}", wfRequest);
+        } catch (Exception e) {
+            logger.error("Error processing workflow request ID: {}", wfRequest.getWfId(), e);
+            responseData.put(Constants.STATUS, Constants.FAILED);
+            responseData.put(Constants.ERROR_MESSAGE, e.getMessage());
+            responseData.put(Constants.WF_ID_CONSTANT, StringUtils.hasLength(wfRequest.getWfId()) ? wfRequest.getWfId() : "");
+        }
+        data.add(responseData);
+        return true;
+    }
+
+    private boolean isNewPendingProfileRequest(WfRequest wfRequest) {
+        return !StringUtils.hasLength(wfRequest.getWfId())
+                && wfRequest.getServiceName().equalsIgnoreCase(Constants.PROFILE_SERVICE_NAME);
     }
 
     private void handlePostWorkflowNotification(WfRequest wfRequest) {
@@ -324,7 +347,7 @@ public class WorkFlowServiceImplV2 implements WorkFlowServiceV2 {
         }
     }
 
-    private Map<String, String> changeStatus(String rootOrg, String org, WfRequest wfRequest, String modifiedBy, String role, String userToken) {
+    private Map<String, String> changeStatus(String rootOrg, String org, WfRequest wfRequest, String modifiedBy, String role) {
         String wfId = wfRequest.getWfId();
         String nextState = null;
         Map<String, String> data = new HashMap<>();
@@ -360,7 +383,7 @@ public class WorkFlowServiceImplV2 implements WorkFlowServiceV2 {
             }
 
             // Update workflow status entity
-            updateApplicationStatus(applicationStatus, wfRequest, nextState, modifiedBy, role, workFlowModel, userToken);
+            updateApplicationStatus(applicationStatus, wfRequest, nextState, modifiedBy, role, workFlowModel);
             // Handle specific fields if applicable
             handleSpecialFields(wfRequest);
 
@@ -397,7 +420,7 @@ public class WorkFlowServiceImplV2 implements WorkFlowServiceV2 {
     }
 
     private void updateApplicationStatus(WfStatusEntity applicationStatus, WfRequest wfRequest, String nextState,
-                                         String modifiedBy, String role, WorkFlowModel workFlowModel, String userToken) throws IOException {
+                                         String modifiedBy, String role, WorkFlowModel workFlowModel) throws IOException {
         WfStatus nextWfStatus = getWfStatus(nextState, workFlowModel);
         boolean inWorkflow = !nextWfStatus.getIsLastState();
         Date currentTime = new Date();
@@ -410,76 +433,7 @@ public class WorkFlowServiceImplV2 implements WorkFlowServiceV2 {
         applicationStatus.setDeptName(wfRequest.getDeptName());
         applicationStatus.setComment(wfRequest.getComment());
         addModificationEntry(applicationStatus, modifiedBy, wfRequest.getAction(), role);
-        WfStatusEntity savedEntity = wfStatusRepo.save(applicationStatus);
-        String userId = savedEntity.getUserId();
-
-        if (Constants.ORG_TRANSFER_REQUEST.equalsIgnoreCase(applicationStatus.getRequestType()) && nextWfStatus.getIsLastState()) {
-            logger.info("Auto {} Group-Designation post Transfer Approval for userId: {}", nextState, applicationStatus.getUserId());
-
-            List<WfStatusEntity> wfStatusEntities = wfStatusRepo.findByUserIdAndCurrentStatus(userId, Constants.SEND_FOR_APPROVAL, Boolean.TRUE);
-            if (CollectionUtils.isEmpty(wfStatusEntities)) {
-                logger.warn("No pending Group-Designation request found for userId: {}",
-                        savedEntity.getUserId());
-                return;
-            }
-
-            List<WfStatusEntity> validEntities = new ArrayList<>();
-            List<Object> wfRequestsForEvent = new ArrayList<>();
-            for (WfStatusEntity wfStatusEntity : wfStatusEntities) {
-                try {
-                    String fieldValues = wfStatusEntity.getUpdateFieldValues();
-                    if (StringUtils.isEmpty(fieldValues.trim().isEmpty())) {
-                        logger.warn("Empty updateFieldValues | wfId={}, userId={}", wfStatusEntity.getWfId(), wfStatusEntity.getUserId());
-                        continue;
-                    }
-
-                    List<HashMap<String, Object>> updateFieldValues = mapper.readValue(fieldValues, new TypeReference<List<HashMap<String, Object>>>() {});
-
-                    // Build workflow request object
-                    WfRequest wfRequestGD = new WfRequest();
-                    wfRequestGD.setWfId(wfStatusEntity.getWfId());
-                    wfRequestGD.setUserId(wfStatusEntity.getUserId());
-                    wfRequestGD.setApplicationId(wfStatusEntity.getApplicationId());
-                    wfRequestGD.setActorUserId(wfStatusEntity.getActorUUID());
-                    wfRequestGD.setComment(wfRequest.getComment());
-                    wfRequestGD.setServiceName(wfStatusEntity.getServiceName());
-                    wfRequestGD.setRequestType(wfStatusEntity.getRequestType());
-                    wfRequestGD.setDeptName(wfStatusEntity.getDeptName());
-                    wfRequestGD.setState(wfStatusEntity.getCurrentStatus());
-                    wfRequestGD.setAction(wfRequest.getAction());
-                    wfRequestGD.setUpdateFieldValues(updateFieldValues);
-                    wfRequestsForEvent.add(wfRequestGD);
-
-                    // Update entity fields only if parsing succeeded
-                    wfStatusEntity.setCurrentStatus(nextState);
-                    wfStatusEntity.setInWorkflow(inWorkflow);
-                    wfStatusEntity.setLastUpdatedOn(currentTime);
-                    validEntities.add(wfStatusEntity);
-
-                } catch (JsonProcessingException e) {
-                    logger.error("Failed to parse updateFieldValues | wfId={}, userId={}, error={}", wfStatusEntity.getWfId(), wfStatusEntity.getUserId(), e.getMessage(), e);
-                }
-            }
-
-            // Save only valid entities
-            if (!CollectionUtils.isEmpty(validEntities)) {
-                wfStatusRepo.saveAll(validEntities);
-            } else {
-                logger.warn("No valid workflow entities to save for userId: {}", userId);
-            }
-
-            // Push workflow events
-            if (!CollectionUtils.isEmpty(wfRequestsForEvent)) {
-                try {
-                    pushWorkflowEvents(Constants.PROFILE_SERVICE_NAME, userId, wfRequestsForEvent, userToken);
-                    logger.info("Pushed {} workflow events for userId: {}", wfRequestsForEvent.size(), userId);
-                } catch (Exception e) {
-                    logger.error("Failed to push workflow events for userId: {}, error={}", userId, e.getMessage(), e);
-                }
-            } else {
-                logger.warn("No valid workflow requests for userId: {}", userId);
-            }
-        }
+        wfStatusRepo.save(applicationStatus);
     }
 
     private void handleSpecialFields(WfRequest wfRequest) {

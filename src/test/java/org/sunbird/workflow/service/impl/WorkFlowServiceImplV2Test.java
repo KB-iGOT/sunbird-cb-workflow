@@ -14,8 +14,12 @@ import org.sunbird.workflow.config.RedisCacheMgr;
 import org.sunbird.workflow.exception.ApplicationException;
 import org.sunbird.workflow.exception.BadRequestException;
 import org.sunbird.workflow.models.*;
+import org.sunbird.workflow.postgres.entity.WfStatusEntity;
 import org.sunbird.workflow.postgres.repo.WfStatusRepo;
+import org.sunbird.workflow.producer.Producer;
 import org.sunbird.workflow.utils.AccessTokenValidator;
+import org.sunbird.workflow.utils.CassandraOperation;
+import org.sunbird.workflow.utils.NotificationTriggerService;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
@@ -36,6 +40,9 @@ class WorkFlowServiceImplV2Test {
     @Mock private RequestServiceImpl requestServiceImpl;
     @Mock private RedisCacheMgr redisCacheMgr;
     @Mock private AccessTokenValidator accessTokenValidator;
+    @Mock private Producer producer;
+    @Mock private CassandraOperation cassandraOperation;
+    @Mock private NotificationTriggerService notificationTriggerService;
     @BeforeEach
     void setUp() {
         MockitoAnnotations.openMocks(this);
@@ -104,6 +111,263 @@ class WorkFlowServiceImplV2Test {
         Response response = service.workflowTransition("root", "org", requestBody, "test-auth-token");
         assertNotNull(response);
         assertEquals(HttpStatus.OK, response.get(Constants.STATUS));
+    }
+
+    @Test
+    void testWorkflowTransition_multipleRequestsInSingleBody_eachProcessedIndependently() throws Exception {
+        // Org Transfer item, explicitly sent and pending SEND_FOR_APPROVAL
+        WfRequest orgTransferRequest = new WfRequest();
+        orgTransferRequest.setUserId("user1");
+        orgTransferRequest.setServiceName(Constants.PROFILE_SERVICE_NAME);
+        orgTransferRequest.setWfId("org-1");
+        orgTransferRequest.setApplicationId("app1");
+        orgTransferRequest.setState(Constants.SEND_FOR_APPROVAL);
+        orgTransferRequest.setAction("APPROVE");
+        orgTransferRequest.setActorUserId("actor1");
+        orgTransferRequest.setRequestType(Constants.ORG_TRANSFER_REQUEST);
+        HashMap<String, Object> orgToValue = new HashMap<>();
+        orgToValue.put(Constants.NAME, "Finance");
+        HashMap<String, Object> orgUpdateField = new HashMap<>();
+        orgUpdateField.put(Constants.TO_VALUE, orgToValue);
+        orgTransferRequest.setUpdateFieldValues(List.of(orgUpdateField));
+
+        // Designation item, also explicitly sent in the same request body, for the same user
+        WfRequest designationRequest = new WfRequest();
+        designationRequest.setUserId("user1");
+        designationRequest.setServiceName(Constants.PROFILE_SERVICE_NAME);
+        designationRequest.setWfId("desig-1");
+        designationRequest.setApplicationId("app1");
+        designationRequest.setState(Constants.SEND_FOR_APPROVAL);
+        designationRequest.setAction("APPROVE");
+        designationRequest.setActorUserId("actor1");
+        designationRequest.setRequestType("DESIGNATION_CHANGE");
+        HashMap<String, Object> desigToValue = new HashMap<>();
+        desigToValue.put(Constants.DESIGNATION, "Senior Accountant");
+        HashMap<String, Object> desigUpdateField = new HashMap<>();
+        desigUpdateField.put(Constants.TO_VALUE, desigToValue);
+        designationRequest.setUpdateFieldValues(List.of(desigUpdateField));
+
+        Map<String, Object> requestBody = new HashMap<>();
+        requestBody.put(Constants.REQUEST, List.of(orgTransferRequest, designationRequest));
+
+        when(accessTokenValidator.fetchUserIdFromAccessToken(anyString())).thenReturn("requestUser1");
+
+        WfStatusEntity orgTransferEntity = new WfStatusEntity();
+        orgTransferEntity.setUserId("user1");
+        orgTransferEntity.setWfId("org-1");
+        orgTransferEntity.setApplicationId("app1");
+        orgTransferEntity.setRequestType(Constants.ORG_TRANSFER_REQUEST);
+        orgTransferEntity.setCurrentStatus(Constants.SEND_FOR_APPROVAL);
+        when(wfStatusRepo.findByRootOrgAndOrgAndApplicationIdAndWfId("root", "org", "app1", "org-1"))
+                .thenReturn(orgTransferEntity);
+
+        WfStatusEntity designationEntity = new WfStatusEntity();
+        designationEntity.setUserId("user1");
+        designationEntity.setWfId("desig-1");
+        designationEntity.setApplicationId("app1");
+        designationEntity.setRequestType("DESIGNATION_CHANGE");
+        designationEntity.setServiceName(Constants.PROFILE_SERVICE_NAME);
+        designationEntity.setActorUUID("actor1");
+        designationEntity.setCurrentStatus(Constants.SEND_FOR_APPROVAL);
+        when(wfStatusRepo.findByRootOrgAndOrgAndApplicationIdAndWfId("root", "org", "app1", "desig-1"))
+                .thenReturn(designationEntity);
+
+        when(configuration.getLmsServiceHost()).thenReturn("http://host");
+        when(configuration.getProfileServiceConfigPath()).thenReturn("/profile/config");
+        when(requestServiceImpl.fetchResultUsingGet(any())).thenReturn(buildMockWFConfig());
+
+        WfStatus pendingState = new WfStatus();
+        pendingState.setState(Constants.SEND_FOR_APPROVAL);
+        WfAction approveAction = new WfAction();
+        approveAction.setAction("APPROVE");
+        approveAction.setNextState("APPROVED");
+        pendingState.setActions(List.of(approveAction));
+
+        WfStatus approvedState = new WfStatus();
+        approvedState.setState("APPROVED");
+        approvedState.setIsLastState(true);
+
+        WorkFlowModel workFlowModel = new WorkFlowModel();
+        workFlowModel.setWfstates(List.of(pendingState, approvedState));
+
+        when(mapper.convertValue(any(), any(TypeReference.class))).thenAnswer(invocation -> {
+            TypeReference<?> typeRef = invocation.getArgument(1);
+            String typeName = typeRef.getType().getTypeName();
+            if (typeName.contains("List")) {
+                return List.of(orgTransferRequest, designationRequest);
+            } else if (typeName.contains("WorkFlowModel")) {
+                return workFlowModel;
+            }
+            return null;
+        });
+        when(mapper.readValue(anyString(), eq(Map.class))).thenReturn(new HashMap<>());
+        when(mapper.writeValueAsString(any())).thenReturn("[]");
+
+        Response response = service.workflowTransition("root", "org", requestBody, "test-auth-token");
+
+        assertNotNull(response);
+        List<Object> data = (List<Object>) response.get(Constants.DATA);
+        assertEquals(2, data.size());
+
+        Map<String, Object> orgTransferResult = (Map<String, Object>) data.get(0);
+        assertEquals("APPROVED", orgTransferResult.get(Constants.STATUS));
+        assertEquals("org-1", orgTransferResult.get(Constants.WF_ID_CONSTANT));
+
+        Map<String, Object> designationResult = (Map<String, Object>) data.get(1);
+        assertEquals("APPROVED", designationResult.get(Constants.STATUS));
+        assertEquals("desig-1", designationResult.get(Constants.WF_ID_CONSTANT));
+        assertNull(designationResult.get(Constants.ERROR_MESSAGE));
+
+        // Each explicit item in the request is resolved independently via its own lookup.
+        verify(wfStatusRepo).findByRootOrgAndOrgAndApplicationIdAndWfId("root", "org", "app1", "org-1");
+        verify(wfStatusRepo).findByRootOrgAndOrgAndApplicationIdAndWfId("root", "org", "app1", "desig-1");
+        verify(wfStatusRepo, never()).findByUserIdAndCurrentStatus(anyString(), anyString(), anyBoolean());
+    }
+
+    @Test
+    void testWorkflowTransition_unauthorized_whenRequestUserIdEmpty() {
+        when(accessTokenValidator.fetchUserIdFromAccessToken(anyString())).thenReturn("");
+
+        Response response = service.workflowTransition("root", "org", new HashMap<>(), "test-auth-token");
+
+        assertEquals(HttpStatus.UNAUTHORIZED, response.getResponseCode());
+    }
+
+    @Test
+    void testWorkflowTransition_invalidDataType_whenRequestIsNotAList() {
+        when(accessTokenValidator.fetchUserIdFromAccessToken(anyString())).thenReturn("requestUser1");
+
+        Map<String, Object> requestBody = new HashMap<>();
+        requestBody.put(Constants.REQUEST, "not-a-list");
+
+        Response response = service.workflowTransition("root", "org", requestBody, "test-auth-token");
+
+        assertEquals(HttpStatus.BAD_REQUEST, response.get(Constants.STATUS));
+    }
+
+    @Test
+    void testWorkflowTransition_invalidDataType_whenServiceNameMissingOnAllItems() {
+        when(accessTokenValidator.fetchUserIdFromAccessToken(anyString())).thenReturn("requestUser1");
+
+        WfRequest wfRequest = new WfRequest();
+        wfRequest.setUserId("user1");
+        wfRequest.setWfId("wf123");
+
+        Map<String, Object> requestBody = new HashMap<>();
+        requestBody.put(Constants.REQUEST, List.of(wfRequest));
+
+        when(mapper.convertValue(any(), any(TypeReference.class))).thenReturn(List.of(wfRequest));
+
+        Response response = service.workflowTransition("root", "org", requestBody, "test-auth-token");
+
+        assertEquals(HttpStatus.BAD_REQUEST, response.get(Constants.STATUS));
+    }
+
+    @Test
+    void testWorkflowTransition_duplicatePendingProfileRequest_stopsProcessingForUser() throws Exception {
+        when(accessTokenValidator.fetchUserIdFromAccessToken(anyString())).thenReturn("requestUser1");
+
+        WfRequest duplicateRequest = new WfRequest();
+        duplicateRequest.setUserId("user1");
+        duplicateRequest.setServiceName(Constants.PROFILE_SERVICE_NAME);
+        duplicateRequest.setWfId(null);
+        HashMap<String, Object> toValue = new HashMap<>();
+        toValue.put("group", "professionalDetails");
+        HashMap<String, Object> updatedField = new HashMap<>();
+        updatedField.put(Constants.TO_VALUE, toValue);
+        duplicateRequest.setUpdateFieldValues(List.of(updatedField));
+
+        Map<String, Object> requestBody = new HashMap<>();
+        requestBody.put(Constants.REQUEST, List.of(duplicateRequest));
+
+        when(mapper.convertValue(any(), any(TypeReference.class))).thenReturn(List.of(duplicateRequest));
+
+        WfStatusEntity existingEntity = new WfStatusEntity();
+        existingEntity.setWfId("existing-wf-1");
+        existingEntity.setUpdateFieldValues("[{\"toValue\":{\"group\":\"professionalDetails\"}}]");
+        when(wfStatusRepo.getPendingRequests("user1", Constants.PROFILE_SERVICE_NAME, Constants.SEND_FOR_APPROVAL))
+                .thenReturn(List.of(existingEntity));
+
+        when(mapper.readValue(anyString(), any(TypeReference.class))).thenAnswer(invocation -> {
+            HashMap<String, Object> field = new HashMap<>();
+            HashMap<String, Object> toValueMap = new HashMap<>();
+            toValueMap.put("group", "professionalDetails");
+            field.put(Constants.TO_VALUE, toValueMap);
+            return List.of(field);
+        });
+
+        Response response = service.workflowTransition("root", "org", requestBody, "test-auth-token");
+
+        assertEquals(HttpStatus.OK, response.get(Constants.STATUS));
+        List<Object> data = (List<Object>) response.get(Constants.DATA);
+        assertTrue(data.isEmpty());
+    }
+
+    @Test
+    void testWorkflowTransition_itemWithEmptyServiceName_skipsChangeStatus() throws Exception {
+        when(accessTokenValidator.fetchUserIdFromAccessToken(anyString())).thenReturn("requestUser1");
+
+        WfRequest withService = new WfRequest();
+        withService.setUserId("user1");
+        withService.setServiceName(Constants.PROFILE_SERVICE_NAME);
+        withService.setWfId("wf-1");
+        // Deliberately missing state/action/applicationId/actorUserId so the second item
+        // exercises the validation-failure (FAILED) branch rather than a full happy path.
+
+        WfRequest withoutService = new WfRequest();
+        withoutService.setUserId("user1");
+        withoutService.setServiceName(null);
+        withoutService.setWfId("wf-2");
+
+        Map<String, Object> requestBody = new HashMap<>();
+        requestBody.put(Constants.REQUEST, List.of(withoutService, withService));
+
+        when(mapper.convertValue(any(), any(TypeReference.class))).thenReturn(List.of(withoutService, withService));
+
+        Response response = service.workflowTransition("root", "org", requestBody, "test-auth-token");
+
+        assertEquals(HttpStatus.OK, response.get(Constants.STATUS));
+        List<Object> data = (List<Object>) response.get(Constants.DATA);
+        assertEquals(2, data.size());
+
+        Map<String, Object> skippedResult = (Map<String, Object>) data.get(0);
+        assertNull(skippedResult.get(Constants.STATUS));
+        assertNull(skippedResult.get(Constants.WF_ID_CONSTANT));
+
+        Map<String, Object> failedResult = (Map<String, Object>) data.get(1);
+        assertEquals(Constants.FAILED, failedResult.get(Constants.STATUS));
+        assertEquals("wf-1", failedResult.get(Constants.WF_ID_CONSTANT));
+    }
+
+    @Test
+    void testWorkflowTransition_processingException_reportsFailedStatus() throws Exception {
+        when(accessTokenValidator.fetchUserIdFromAccessToken(anyString())).thenReturn("requestUser1");
+
+        WfRequest wfRequest = new WfRequest();
+        wfRequest.setUserId("user1");
+        wfRequest.setServiceName(Constants.PROFILE_SERVICE_NAME);
+        wfRequest.setWfId("wf-err");
+        wfRequest.setApplicationId("app1");
+        wfRequest.setActorUserId("actor1");
+        wfRequest.setState(Constants.SEND_FOR_APPROVAL);
+        wfRequest.setAction("APPROVE");
+
+        Map<String, Object> requestBody = new HashMap<>();
+        requestBody.put(Constants.REQUEST, List.of(wfRequest));
+
+        when(mapper.convertValue(any(), any(TypeReference.class))).thenReturn(List.of(wfRequest));
+        when(wfStatusRepo.findByRootOrgAndOrgAndApplicationIdAndWfId(any(), any(), any(), any())).thenReturn(null);
+        when(requestServiceImpl.fetchResultUsingGet(any())).thenThrow(new RuntimeException("downstream config lookup failed"));
+
+        Response response = service.workflowTransition("root", "org", requestBody, "test-auth-token");
+
+        assertEquals(HttpStatus.OK, response.get(Constants.STATUS));
+        List<Object> data = (List<Object>) response.get(Constants.DATA);
+        assertEquals(1, data.size());
+        Map<String, Object> result = (Map<String, Object>) data.get(0);
+        assertEquals(Constants.FAILED, result.get(Constants.STATUS));
+        assertEquals("wf-err", result.get(Constants.WF_ID_CONSTANT));
+        assertNotNull(result.get(Constants.ERROR_MESSAGE));
     }
 
     @Test

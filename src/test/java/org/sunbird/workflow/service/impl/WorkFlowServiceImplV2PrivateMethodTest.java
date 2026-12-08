@@ -677,72 +677,6 @@ class WorkFlowServiceImplV2PrivateMethodTest {
     }
 
     @Test
-    void testUpdateApplicationStatus_orgTransferRequest() throws Exception {
-        // Arrange
-        applicationStatus = new WfStatusEntity();
-        applicationStatus.setRequestType("ORG_TRANSFER");
-        applicationStatus.setUserId("user-1");
-
-        WfRequest wfRequest = new WfRequest();
-        wfRequest.setActorUserId("actor-1");
-        wfRequest.setDeptName("IT");
-        wfRequest.setComment("Approved");
-        wfRequest.setAction("APPROVE");
-        wfRequest.setServiceName("PROFILE_SERVICE");
-
-        Map<String, Object> toValue = new HashMap<>();
-        toValue.put("name", "Finance");
-
-        HashMap<String, Object> updateField = new HashMap<>();
-        updateField.put(Constants.TO_VALUE, toValue);
-
-        List<HashMap<String, Object>> updateFieldValues = new ArrayList<>();
-        updateFieldValues.add(updateField);
-        wfRequest.setUpdateFieldValues(updateFieldValues);
-
-        String nextState = "APPROVED";
-        String userId = "user-1";
-        String role = "manager";
-
-        WfStatus wfStatus = new WfStatus();
-        wfStatus.setState(nextState);
-        wfStatus.setIsLastState(true);  // simulate last state
-
-        WorkFlowModel workFlowModel = new WorkFlowModel();
-        workFlowModel.setWfstates(List.of(wfStatus));
-
-        when(mapper.writeValueAsString(any())).thenReturn("[{\"toValue\":{\"name\":\"Finance\"}}]");
-
-        WfStatusEntity savedEntity = new WfStatusEntity();
-        savedEntity.setUserId("user-1");
-        savedEntity.setWfId("wf-123");
-        savedEntity.setRequestType("ORG_TRANSFER_REQUEST");
-        savedEntity.setCurrentStatus(nextState);
-        when(wfStatusRepo.save(any())).thenReturn(savedEntity);
-
-        WfStatusEntity entity1 = new WfStatusEntity();
-        entity1.setUserId("user-1");
-        entity1.setWfId("wf-123");
-        entity1.setUpdateFieldValues("[{\"toValue\":{\"group\":\"HR\"}}]"); // ✅ ensure non-null valid JSON
-        List<WfStatusEntity> transferList = List.of(entity1);
-        when(wfStatusRepo.findByUserIdAndCurrentStatus("user-1", "SEND_FOR_APPROVAL", true))
-                .thenReturn(transferList);
-
-        when(configuration.getTransferRequestStatusChangeTopic()).thenReturn("transfer.topic");
-        when(configuration.getModificationRecordAllowActions()).thenReturn("APPROVE,REJECT");
-
-        // Act
-        Method method = WorkFlowServiceImplV2.class.getDeclaredMethod("updateApplicationStatus",
-                WfStatusEntity.class, WfRequest.class, String.class, String.class, String.class, WorkFlowModel.class, String.class);
-        method.setAccessible(true);
-
-        method.invoke(workFlowService, applicationStatus, wfRequest, nextState, userId, role, workFlowModel, "test-auth-token");
-
-        // Assert
-        verify(wfStatusRepo, times(1)).save(any());
-    }
-
-    @Test
     void testUpdateApplicationStatus_wfStatusNotFound_shouldThrowException() throws Exception {
         // Arrange
         applicationStatus = new WfStatusEntity();
@@ -759,12 +693,12 @@ class WorkFlowServiceImplV2PrivateMethodTest {
 
         // Act
         Method method = WorkFlowServiceImplV2.class.getDeclaredMethod("updateApplicationStatus",
-                WfStatusEntity.class, WfRequest.class, String.class, String.class, String.class, WorkFlowModel.class, String.class);
+                WfStatusEntity.class, WfRequest.class, String.class, String.class, String.class, WorkFlowModel.class);
         method.setAccessible(true);
 
         // Assert
         Exception exception = assertThrows(InvocationTargetException.class, () -> {
-            method.invoke(workFlowService, applicationStatus, wfRequest, nextState, userId, role, workFlowModel, "test-auth-token");
+            method.invoke(workFlowService, applicationStatus, wfRequest, nextState, userId, role, workFlowModel);
         });
 
         assertTrue(exception.getCause() instanceof BadRequestException);
