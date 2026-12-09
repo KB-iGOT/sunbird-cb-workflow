@@ -119,4 +119,42 @@ class ApplicationProcessingConsumerV2Test {
         assertDoesNotThrow(() ->consumer.processMessage(cRecord));
     }
 
+    @Test
+    void testProcessMessage_validPayload_waitsForAsyncCompletion() throws Exception {
+        String json = "{\"userId\":\"user123\",\"serviceName\":\"testService\",\"workflowRequests\":[{\"id\":\"req1\"}]}";
+        ConsumerRecord<String, String> cRecord = new ConsumerRecord<>("test-topic", 0, 0L, null, json);
+
+        Map<String, Object> eventMap = new HashMap<>();
+        eventMap.put(Constants.USER_ID, "user123");
+        eventMap.put(Constants.SERVICE_NAME, "testService");
+        List<WfRequest> wfRequests = List.of(new WfRequest());
+        eventMap.put(Constants.WORKFLOW_REQUESTS, wfRequests);
+
+        when(objectMapper.readValue(eq(json), ArgumentMatchers.<TypeReference<Map<String, Object>>>any()))
+                .thenReturn(eventMap);
+        when(objectMapper.convertValue(eq(wfRequests), ArgumentMatchers.<TypeReference<List<WfRequest>>>any()))
+                .thenReturn(wfRequests);
+
+        consumer.processMessage(cRecord);
+
+        verify(appProcessingService, timeout(2000)).processWfApplicationRequest(wfRequests, "testService", "user123", null);
+        verify(appProcessingService, timeout(2000)).updateDepartmentToPortalDBs(wfRequests);
+        verify(auditService, timeout(2000)).createAudit(any(WfRequest.class));
+        verify(esSyncService, timeout(2000)).syncWithElasticService(any(WfRequest.class));
+    }
+
+    @Test
+    void testProcessMessage_ioExceptionDuringParsing_waitsForAsyncCompletion() throws Exception {
+        String json = "{bad}";
+        ConsumerRecord<String, String> cRecord = new ConsumerRecord<>("test-topic", 0, 0L, null, json);
+
+        when(objectMapper.readValue(eq(json), ArgumentMatchers.<TypeReference<Map<String, Object>>>any()))
+                .thenThrow(new com.fasterxml.jackson.core.JsonProcessingException("boom") {});
+
+        consumer.processMessage(cRecord);
+
+        verify(objectMapper, timeout(2000)).readValue(eq(json), ArgumentMatchers.<TypeReference<Map<String, Object>>>any());
+        verifyNoInteractions(appProcessingService);
+    }
+
 }

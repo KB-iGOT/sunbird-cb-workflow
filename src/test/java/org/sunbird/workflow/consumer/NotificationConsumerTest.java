@@ -126,6 +126,35 @@ class NotificationConsumerTest {
     }
 
     @Test
+    void testProcessMessage_withAiAssessmentService() throws Exception {
+        WfRequest request = new WfRequest();
+        request.setServiceName(Constants.AI_ASSESSMENT_SERVICE_NAME);
+
+        String json = gson.toJson(request);
+        when(objectMapper.readValue(json, WfRequest.class)).thenReturn(request);
+        when(objectMapper.writeValueAsString(any())).thenReturn(json);
+
+        notificationConsumer.processMessage(createRecord(json));
+
+        verify(notificationService, timeout(2000)).sendAiAssessmentNotification(request);
+    }
+
+    @Test
+    void testProcessMessage_withUnsupportedServiceName() throws Exception {
+        WfRequest request = new WfRequest();
+        request.setServiceName("unsupportedService");
+
+        String json = gson.toJson(request);
+        when(objectMapper.readValue(json, WfRequest.class)).thenReturn(request);
+        when(objectMapper.writeValueAsString(any())).thenReturn(json);
+
+        notificationConsumer.processMessage(createRecord(json));
+
+        verify(objectMapper, timeout(2000)).writeValueAsString(any());
+        verifyNoInteractions(notificationService);
+    }
+
+    @Test
     void testGetCourseAttributes() {
         String courseId = "courseABC";
         Map<String, Object> inputMap = new HashMap<>();

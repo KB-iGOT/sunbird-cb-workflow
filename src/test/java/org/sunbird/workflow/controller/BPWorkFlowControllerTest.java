@@ -9,6 +9,7 @@ import org.springframework.web.multipart.MultipartFile;
 import org.sunbird.workflow.config.Constants;
 import org.sunbird.workflow.models.*;
 import org.sunbird.workflow.service.BPWorkFlowService;
+import org.sunbird.workflow.service.QrCodeSelfEnrolmentService;
 
 import java.util.*;
 
@@ -25,6 +26,9 @@ class BPWorkFlowControllerTest {
 
     @Mock
     private MultipartFile multipartFile;
+
+    @Mock
+    private QrCodeSelfEnrolmentService qrCodeSelfEnrolmentService;
 
     private Response mockResponse;
 
@@ -228,6 +232,33 @@ class BPWorkFlowControllerTest {
 
         assertEquals(HttpStatus.BAD_REQUEST, res.getStatusCode());
         verify(bPWorkFlowService).getWorkflowDetailsByContentId(null, null, "token");
+    }
+
+    @Test
+    void testNominateUsers() {
+        Map<String, Object> requestBody = new HashMap<>();
+        requestBody.put("userIds", List.of("u1", "u2"));
+
+        when(bPWorkFlowService.nominateUsers("igot", "dopt", "actorUser", requestBody)).thenReturn(mockResponse);
+
+        ResponseEntity<Response> res = controller.nominateUsers("actorUser", "igot", "dopt", requestBody);
+
+        assertEquals(HttpStatus.OK, res.getStatusCode());
+        assertSame(mockResponse, res.getBody());
+        verify(bPWorkFlowService).nominateUsers("igot", "dopt", "actorUser", requestBody);
+    }
+
+    @Test
+    void testBlendedProgramQrEnrol() {
+        QrSelfEnrolRequest qrRequest = new QrSelfEnrolRequest();
+
+        when(qrCodeSelfEnrolmentService.enrolQrCodeBPWorkFlow("igot", "dopt", "authToken", qrRequest)).thenReturn(mockResponse);
+
+        ResponseEntity<Response> res = controller.blendedProgramQrEnrol("igot", "dopt", "authToken", qrRequest);
+
+        assertEquals(HttpStatus.OK, res.getStatusCode());
+        assertSame(mockResponse, res.getBody());
+        verify(qrCodeSelfEnrolmentService).enrolQrCodeBPWorkFlow("igot", "dopt", "authToken", qrRequest);
     }
 
 }
