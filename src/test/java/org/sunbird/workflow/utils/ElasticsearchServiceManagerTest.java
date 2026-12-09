@@ -17,6 +17,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.*;
         import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.context.junit.jupiter.SpringExtension;
+import org.sunbird.workflow.config.Constants;
 
 import java.io.IOException;
 import java.util.*;
@@ -187,6 +188,103 @@ class ElasticsearchServiceManagerTest {
         when(searchHit.getScore()).thenReturn(1.0f);
 
         long result = service.searchUsers(query, 0, 10, userInfo, "IT", requestTypes);
+
+        assertEquals(1L, result);
+        assertTrue(userInfo.containsKey("123"));
+    }
+
+    @Test
+    void testSearchUsers_emailQuery() throws IOException {
+        Map<String, Object> userInfo = new HashMap<>();
+        List<String> requestTypes = List.of("someOtherRequest");
+
+        Map<String, Object> sourceMap = new HashMap<>();
+        sourceMap.put("id", "123");
+        sourceMap.put("rootOrgId", "org1");
+
+        when(client.search(any(SearchRequest.class), eq(RequestOptions.DEFAULT))).thenReturn(searchResponse);
+        when(searchResponse.getHits()).thenReturn(searchHits);
+        when(searchHits.getHits()).thenReturn(new SearchHit[]{searchHit});
+        when(searchHits.getTotalHits()).thenReturn(1L);
+        when(searchHit.getSourceAsMap()).thenReturn(sourceMap);
+        when(searchHit.getScore()).thenReturn(1.0f);
+
+        long result = service.searchUsers("john@example.com", 0, 10, userInfo, "IT", requestTypes);
+
+        assertEquals(1L, result);
+        assertTrue(userInfo.containsKey("123"));
+    }
+
+    @Test
+    void testSearchUsers_mobileNumberQuery() throws IOException {
+        Map<String, Object> userInfo = new HashMap<>();
+        List<String> requestTypes = List.of("someOtherRequest");
+
+        Map<String, Object> sourceMap = new HashMap<>();
+        sourceMap.put("id", "123");
+        sourceMap.put("rootOrgId", "org1");
+
+        when(client.search(any(SearchRequest.class), eq(RequestOptions.DEFAULT))).thenReturn(searchResponse);
+        when(searchResponse.getHits()).thenReturn(searchHits);
+        when(searchHits.getHits()).thenReturn(new SearchHit[]{searchHit});
+        when(searchHits.getTotalHits()).thenReturn(1L);
+        when(searchHit.getSourceAsMap()).thenReturn(sourceMap);
+        when(searchHit.getScore()).thenReturn(1.0f);
+
+        long result = service.searchUsers("9876543210", 0, 10, userInfo, "IT", requestTypes);
+
+        assertEquals(1L, result);
+        assertTrue(userInfo.containsKey("123"));
+    }
+
+    @Test
+    void testSearchUsers_orgTransferRequestType() throws IOException {
+        Map<String, Object> userInfo = new HashMap<>();
+        List<String> requestTypes = List.of(Constants.ORG_TRANSFER_REQUEST);
+
+        Map<String, Object> sourceMap = new HashMap<>();
+        sourceMap.put("id", "123");
+        sourceMap.put("rootOrgId", "org1");
+
+        when(client.search(any(SearchRequest.class), eq(RequestOptions.DEFAULT))).thenReturn(searchResponse);
+        when(searchResponse.getHits()).thenReturn(searchHits);
+        when(searchHits.getHits()).thenReturn(new SearchHit[]{searchHit});
+        when(searchHits.getTotalHits()).thenReturn(1L);
+        when(searchHit.getSourceAsMap()).thenReturn(sourceMap);
+        when(searchHit.getScore()).thenReturn(1.0f);
+
+        long result = service.searchUsers("test", 0, 10, userInfo, "IT", requestTypes);
+
+        assertEquals(1L, result);
+        assertTrue(userInfo.containsKey("123"));
+    }
+
+    @Test
+    void testSearchUsers_profileDetailsWithoutAdditionalProperties() throws IOException {
+        Map<String, Object> userInfo = new HashMap<>();
+        List<String> requestTypes = List.of("someOtherRequest");
+
+        Map<String, Object> personal = new HashMap<>();
+        personal.put("firstName", "John");
+        personal.put("primaryEmail", "john@example.com");
+
+        Map<String, Object> profile = new HashMap<>();
+        profile.put("personalDetails", personal);
+        // no additionalProperties key present
+
+        Map<String, Object> sourceMap = new HashMap<>();
+        sourceMap.put("id", "123");
+        sourceMap.put("profileDetails", profile);
+        sourceMap.put("rootOrgId", "org1");
+
+        when(client.search(any(SearchRequest.class), eq(RequestOptions.DEFAULT))).thenReturn(searchResponse);
+        when(searchResponse.getHits()).thenReturn(searchHits);
+        when(searchHits.getHits()).thenReturn(new SearchHit[]{searchHit});
+        when(searchHits.getTotalHits()).thenReturn(1L);
+        when(searchHit.getSourceAsMap()).thenReturn(sourceMap);
+        when(searchHit.getScore()).thenReturn(1.0f);
+
+        long result = service.searchUsers("test", 0, 10, userInfo, "IT", requestTypes);
 
         assertEquals(1L, result);
         assertTrue(userInfo.containsKey("123"));

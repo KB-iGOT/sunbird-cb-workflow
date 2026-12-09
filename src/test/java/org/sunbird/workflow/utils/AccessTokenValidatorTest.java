@@ -308,4 +308,15 @@ class AccessTokenValidatorTest {
             assertEquals(List.of("ADMIN", "MEMBER"), roles);
         }
     }
+
+    @Test
+    void testVerifyUserToken_malformedHeaderJson_IOExceptionCaught_returnsUnauthorized() {
+        String encodedHeader = Base64.getUrlEncoder().withoutPadding().encodeToString("not-json".getBytes());
+        String encodedBody = Base64.getUrlEncoder().withoutPadding().encodeToString("not-json-body".getBytes());
+        String token = encodedHeader + "." + encodedBody + "." + "testSignatureX";
+
+        String userId = accessTokenValidator.verifyUserToken(token);
+
+        assertEquals(Constants.UNAUTHORIZED_USER_ID, userId);
+    }
 }

@@ -17,9 +17,12 @@ import org.sunbird.workflow.service.ContentReadService;
 import org.sunbird.workflow.service.Workflowservice;
 import org.sunbird.workflow.utils.CassandraOperation;
 
+import java.lang.reflect.Method;
 import java.util.*;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.*;
 
 class NotificationServiceImplTest {
@@ -1488,6 +1491,89 @@ class NotificationServiceImplTest {
         verify(requestService, never()).fetchResultUsingPost(any(), any(), any(), any());
     }
 
+    @Test
+    void sendNotificationToMdoAdminAndPC_shouldForwardToMdoAdmin_whenPcStateAndMdoCurrentStatus() {
+        WfRequest wfRequest = new WfRequest();
+        wfRequest.setApplicationId("appId");
+        wfRequest.setWfId("wfId");
+        wfRequest.setUserId("userId");
+        wfRequest.setCourseId("courseId");
+        wfRequest.setBatchName("Batch1");
+        wfRequest.setCourseName("Course1");
+        wfRequest.setBatchStartDate(new Date());
+        wfRequest.setState(Constants.SEND_FOR_PC_APPROVAL);
+
+        WfStatusEntity wfStatusEntity = new WfStatusEntity();
+        wfStatusEntity.setCurrentStatus(Constants.SEND_FOR_MDO_APPROVAL);
+        wfStatusEntity.setUserId("userId");
+        wfStatusEntity.setRootOrg("rootOrg");
+        wfStatusEntity.setOrg("org");
+
+        WfStatus wfStatus = new WfStatus();
+        wfStatus.setNotificationEnable(true);
+        wfStatus.setState("PENDING");
+
+        when(wfStatusRepo.findByApplicationIdAndWfId(any(), any())).thenReturn(wfStatusEntity);
+        when(workflowservice.getWorkflowStates(any(), any(), any(), any())).thenReturn(wfStatus);
+
+        Map<String, Object> recipientInfo = new HashMap<>();
+        recipientInfo.put(Constants.FIRST_NAME, "Ajay");
+        Map<String, Object> usersObj = new HashMap<>();
+        usersObj.put("userId", recipientInfo);
+        when(userProfileWfService.getUsersResult(any())).thenReturn(usersObj);
+        when(contentReadService.getRootOrgId(any())).thenReturn("rootOrgId");
+        when(userProfileWfService.getMdoAdminAndPCDetails(any(), any())).thenReturn(List.of("someone@example.com"));
+        when(configuration.getNominationRequestMailBody()).thenReturn("nomination #username #batch_name #blended_programme_name #batch_start_date");
+        when(configuration.getApprovalRequetMailBody()).thenReturn("approval #username #batch_name #blended_programme_name #batch_start_date");
+        when(configuration.getRequestForwardedMailBody()).thenReturn("forwarded #username #batch_name #blended_programme_name #batch_start_date");
+
+        notificationService.sendNotificationToMdoAdminAndPC(wfRequest);
+
+        verify(userProfileWfService, atLeastOnce()).getMdoAdminAndPCDetails(any(), eq(Collections.singletonList(Constants.MDO_ADMIN)));
+    }
+
+    @Test
+    void sendNotificationToMdoAdminAndPC_shouldDoNothing_whenPcStateAndCurrentStatusNotMdo() {
+        WfRequest wfRequest = new WfRequest();
+        wfRequest.setApplicationId("appId");
+        wfRequest.setWfId("wfId");
+        wfRequest.setUserId("userId");
+        wfRequest.setCourseId("courseId");
+        wfRequest.setBatchName("Batch1");
+        wfRequest.setCourseName("Course1");
+        wfRequest.setBatchStartDate(new Date());
+        wfRequest.setState(Constants.SEND_FOR_PC_APPROVAL);
+
+        WfStatusEntity wfStatusEntity = new WfStatusEntity();
+        wfStatusEntity.setCurrentStatus(Constants.SEND_FOR_PC_APPROVAL);
+        wfStatusEntity.setUserId("userId");
+        wfStatusEntity.setRootOrg("rootOrg");
+        wfStatusEntity.setOrg("org");
+
+        WfStatus wfStatus = new WfStatus();
+        wfStatus.setNotificationEnable(true);
+        wfStatus.setState("PENDING");
+
+        when(wfStatusRepo.findByApplicationIdAndWfId(any(), any())).thenReturn(wfStatusEntity);
+        when(workflowservice.getWorkflowStates(any(), any(), any(), any())).thenReturn(wfStatus);
+
+        Map<String, Object> recipientInfo = new HashMap<>();
+        recipientInfo.put(Constants.FIRST_NAME, "Ajay");
+        Map<String, Object> usersObj = new HashMap<>();
+        usersObj.put("userId", recipientInfo);
+        when(userProfileWfService.getUsersResult(any())).thenReturn(usersObj);
+        when(contentReadService.getRootOrgId(any())).thenReturn("rootOrgId");
+        when(configuration.getNominationRequestMailBody()).thenReturn("nomination #username #batch_name #blended_programme_name #batch_start_date");
+        when(configuration.getApprovalRequetMailBody()).thenReturn("approval #username #batch_name #blended_programme_name #batch_start_date");
+        when(configuration.getRequestForwardedMailBody()).thenReturn("forwarded #username #batch_name #blended_programme_name #batch_start_date");
+
+        notificationService.sendNotificationToMdoAdminAndPC(wfRequest);
+
+        // None of resolveMdoAdminAndPcNotification's 4 branches matched, so mailNotificationDetails
+        // never gets an EMAIL_LIST populated, and the caller's own sendNotificationEmail call is a no-op.
+        verify(configuration, never()).getNotificationEmailTemplate();
+    }
+
     // ---------- sendMailToMDOForOrgChange template branch (565) ----------
 
     @Test
@@ -1630,5 +1716,25 @@ class NotificationServiceImplTest {
         notificationService.sendAiAssessmentNotification(wfRequest);
 
         verify(requestService, atLeast(0)).fetchResultUsingPost(any(), any(), any(), any());
+    }
+
+    @Test
+    void buildEmailNotificationParams_noUpdatedFieldValue_skipsBodyPopulation() throws Exception {
+        WfRequest wfRequest = new WfRequest();
+        wfRequest.setUpdateFieldValues(new ArrayList<>());
+        wfRequest.setComment("");
+
+        WfStatusEntity wfStatusEntity = new WfStatusEntity();
+        wfStatusEntity.setCurrentStatus(Constants.APPROVED);
+
+        Method method = NotificationServiceImpl.class.getDeclaredMethod(
+                "buildEmailNotificationParams", WfRequest.class, WfStatusEntity.class);
+        method.setAccessible(true);
+
+        @SuppressWarnings("unchecked")
+        HashMap<String, Object> params = (HashMap<String, Object>) method.invoke(notificationService, wfRequest, wfStatusEntity);
+
+        assertFalse(params.containsKey("body"));
+        assertTrue(params.containsKey("orgImageUrl"));
     }
 }

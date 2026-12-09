@@ -26,9 +26,9 @@ class ApplicationProcessingConsumerUtilTest {
 
     @Test
     void testProcessMessage_validData_invokesConsumerAsynchronously() {
-        ConsumerRecord<String, String> record = new ConsumerRecord<>("topic", 0, 0L, "key", "payload");
+        ConsumerRecord<String, String> consumerRecord = new ConsumerRecord<>("topic", 0, 0L, "key", "payload");
 
-        ApplicationProcessingConsumerUtil.processMessage(record, logger, processApplicationMessage);
+        ApplicationProcessingConsumerUtil.processMessage(consumerRecord, logger, processApplicationMessage);
 
         verify(processApplicationMessage, timeout(2000)).accept("payload");
         verifyNoInteractions(logger);
@@ -36,9 +36,9 @@ class ApplicationProcessingConsumerUtilTest {
 
     @Test
     void testProcessMessage_blankData_logsErrorAndSkipsConsumer() {
-        ConsumerRecord<String, String> record = new ConsumerRecord<>("topic", 0, 0L, "key", "  ");
+        ConsumerRecord<String, String> consumerRecord = new ConsumerRecord<>("topic", 0, 0L, "key", "  ");
 
-        ApplicationProcessingConsumerUtil.processMessage(record, logger, processApplicationMessage);
+        ApplicationProcessingConsumerUtil.processMessage(consumerRecord, logger, processApplicationMessage);
 
         verify(logger).error("Error in Application Consumer: Invalid Kafka Msg");
         verifyNoInteractions(processApplicationMessage);
@@ -46,10 +46,10 @@ class ApplicationProcessingConsumerUtilTest {
 
     @Test
     void testProcessMessage_exceptionWhileReadingValue_isCaughtAndLogged() {
-        ConsumerRecord<String, String> record = mock(ConsumerRecord.class);
-        org.mockito.Mockito.when(record.value()).thenThrow(new RuntimeException("boom"));
+        ConsumerRecord<String, String> consumerRecord = mock(ConsumerRecord.class);
+        org.mockito.Mockito.when(consumerRecord.value()).thenThrow(new RuntimeException("boom"));
 
-        assertDoesNotThrow(() -> ApplicationProcessingConsumerUtil.processMessage(record, logger, processApplicationMessage));
+        assertDoesNotThrow(() -> ApplicationProcessingConsumerUtil.processMessage(consumerRecord, logger, processApplicationMessage));
 
         verify(logger).error(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.any(RuntimeException.class));
         verifyNoInteractions(processApplicationMessage);

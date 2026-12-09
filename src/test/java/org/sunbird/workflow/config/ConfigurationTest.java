@@ -281,4 +281,82 @@ class ConfigurationTest {
         assertEquals(List.of("blendedprogram"), config.getBpWorkflowServiceNames());
     }
 
+    @Test
+    void testRemainingFieldAccessors() {
+        config.setAiAssessmentSpvAdminEmail(List.of("val1", "val2"));
+        assertEquals(List.of("val1", "val2"), config.getAiAssessmentSpvAdminEmail());
+        config.setAiAssessmentApprovalLink("aiAssessmentApprovalLink-value");
+        assertEquals("aiAssessmentApprovalLink-value", config.getAiAssessmentApprovalLink());
+        config.setAiAssessmentApproveRejectRoles("a,b");
+        assertEquals(List.of("a", "b"), config.getAiAssessmentApproveRejectRoles());
+        config.setAiAssessmentApprovedEmailBody("aiAssessmentApprovedEmailBody-value");
+        assertEquals("aiAssessmentApprovedEmailBody-value", config.getAiAssessmentApprovedEmailBody());
+        config.setAiAssessmentApprovedEmailSubject("aiAssessmentApprovedEmailSubject-value");
+        assertEquals("aiAssessmentApprovedEmailSubject-value", config.getAiAssessmentApprovedEmailSubject());
+        config.setAiAssessmentInitiateRoles("a,b");
+        assertEquals(List.of("a", "b"), config.getAiAssessmentInitiateRoles());
+        config.setAiAssessmentRejectedEmailBody("aiAssessmentRejectedEmailBody-value");
+        assertEquals("aiAssessmentRejectedEmailBody-value", config.getAiAssessmentRejectedEmailBody());
+        config.setAiAssessmentRejectedEmailSubject("aiAssessmentRejectedEmailSubject-value");
+        assertEquals("aiAssessmentRejectedEmailSubject-value", config.getAiAssessmentRejectedEmailSubject());
+        config.setAiAssessmentSpvEmailBody("aiAssessmentSpvEmailBody-value");
+        assertEquals("aiAssessmentSpvEmailBody-value", config.getAiAssessmentSpvEmailBody());
+        config.setAiAssessmentSpvEmailSubject("aiAssessmentSpvEmailSubject-value");
+        assertEquals("aiAssessmentSpvEmailSubject-value", config.getAiAssessmentSpvEmailSubject());
+        config.setAiAssessmentTopic("aiAssessmentTopic-value");
+        assertEquals("aiAssessmentTopic-value", config.getAiAssessmentTopic());
+        config.setBatchInProgressMessage("batchInProgressMessage-value");
+        assertEquals("batchInProgressMessage-value", config.getBatchInProgressMessage());
+        config.setBpBatchStatsTopic("bpBatchStatsTopic-value");
+        assertEquals("bpBatchStatsTopic-value", config.getBpBatchStatsTopic());
+        config.setCbPoresMasterDesignationEndpoint("cbPoresMasterDesignationEndpoint-value");
+        assertEquals("cbPoresMasterDesignationEndpoint-value", config.getCbPoresMasterDesignationEndpoint());
+        config.setCbPoresServiceHost("cbPoresServiceHost-value");
+        assertEquals("cbPoresServiceHost-value", config.getCbPoresServiceHost());
+        config.setCbpPortalHost("cbpPortalHost-value");
+        assertEquals("cbpPortalHost-value", config.getCbpPortalHost());
+        config.setCommunityModeratorTransferTemplate("communityModeratorTransferTemplate-value");
+        assertEquals("communityModeratorTransferTemplate-value", config.getCommunityModeratorTransferTemplate());
+        config.setCommunityModeratorTransferTopic("communityModeratorTransferTopic-value");
+        assertEquals("communityModeratorTransferTopic-value", config.getCommunityModeratorTransferTopic());
+        config.setCommunityReadEndpoint("communityReadEndpoint-value");
+        assertEquals("communityReadEndpoint-value", config.getCommunityReadEndpoint());
+        config.setCommunityServiceBaseUrl("communityServiceBaseUrl-value");
+        assertEquals("communityServiceBaseUrl-value", config.getCommunityServiceBaseUrl());
+        config.setContentReadEndPoint("contentReadEndPoint-value");
+        assertEquals("contentReadEndPoint-value", config.getContentReadEndPoint());
+        config.setCsvDesignationRegex("csvDesignationRegex-value");
+        assertEquals("csvDesignationRegex-value", config.getCsvDesignationRegex());
+        config.setLmsServiceConfigPath("lmsServiceConfigPath-value");
+        assertEquals("lmsServiceConfigPath-value", config.getLmsServiceConfigPath());
+        config.setLocalBasePath("localBasePath-value");
+        assertEquals("localBasePath-value", config.getLocalBasePath());
+        config.setSbCompositeV4Search("sbCompositeV4Search-value");
+        assertEquals("sbCompositeV4Search-value", config.getSbCompositeV4Search());
+        config.setSbSearchServiceHost("sbSearchServiceHost-value");
+        assertEquals("sbSearchServiceHost-value", config.getSbSearchServiceHost());
+        config.setTagsDelimiter("tagsDelimiter-value");
+        assertEquals("tagsDelimiter-value", config.getTagsDelimiter());
+        config.setTransferRequestStatusChangeTopic("transferRequestStatusChangeTopic-value");
+        assertEquals("transferRequestStatusChangeTopic-value", config.getTransferRequestStatusChangeTopic());
+        config.setWorkflowServiceHistoryTopic("workflowServiceHistoryTopic-value");
+        assertEquals("workflowServiceHistoryTopic-value", config.getWorkflowServiceHistoryTopic());
+        config.setBasicProfileCacheTtl(7);
+        assertEquals(7, config.getBasicProfileCacheTtl());
+        config.setBpBatchStatsCacheIndex(7);
+        assertEquals(7, config.getBpBatchStatsCacheIndex());
+        config.setBpBatchStatsCacheTtl(7);
+        assertEquals(7, config.getBpBatchStatsCacheTtl());
+        config.setBpBatchStatsSyncDbChunkSize(7);
+        assertEquals(7, config.getBpBatchStatsSyncDbChunkSize());
+        config.setBpBatchStatsSyncPageSize(7);
+        assertEquals(7, config.getBpBatchStatsSyncPageSize());
+        config.setBpBatchStatsSyncRedisPipelineSize(7);
+        assertEquals(7, config.getBpBatchStatsSyncRedisPipelineSize());
+        config.setSearchDesignationResultSize(7);
+        assertEquals(7, config.getSearchDesignationResultSize());
+        config.setCsvDelimiter(',');
+        assertEquals(',', config.getCsvDelimiter());
+    }
+
 }

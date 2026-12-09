@@ -203,6 +203,70 @@ class ApplicationProcessingServiceImplTest {
     }
 
     @Test
+    void testUpdateDepartmentToPortalDBs_ToValueKeyNotName() {
+        WfRequest wfRequest = new WfRequest();
+        wfRequest.setApplicationId("appId");
+        wfRequest.setWfId("wfId");
+        wfRequest.setServiceName(Constants.PROFILE_SERVICE_NAME);
+
+        HashMap<String, Object> fromValue = new HashMap<>();
+        fromValue.put("email", "old@example.com");
+
+        HashMap<String, Object> toValue = new HashMap<>();
+        toValue.put("email", "new@example.com");
+
+        HashMap<String, Object> updateMap = new HashMap<>();
+        updateMap.put("fieldKey", "professionalDetails");
+        updateMap.put("fromValue", fromValue);
+        updateMap.put("toValue", toValue);
+
+        wfRequest.setUpdateFieldValues(List.of(updateMap));
+
+        WfStatusEntity entity = new WfStatusEntity();
+        entity.setCurrentStatus(Constants.APPROVED_STATE);
+        entity.setRootOrg("rootOrg");
+        entity.setOrg("org");
+
+        when(wfStatusRepo.findByApplicationIdAndWfId("appId", "wfId")).thenReturn(entity);
+
+        service.updateDepartmentToPortalDBs(wfRequest);
+
+        verifyNoInteractions(requestService);
+    }
+
+    @Test
+    void testUpdateDepartmentToPortalDBs_ToValueKeyBlank() {
+        WfRequest wfRequest = new WfRequest();
+        wfRequest.setApplicationId("appId");
+        wfRequest.setWfId("wfId");
+        wfRequest.setServiceName(Constants.PROFILE_SERVICE_NAME);
+
+        HashMap<String, Object> fromValue = new HashMap<>();
+        fromValue.put("", "oldVal");
+
+        HashMap<String, Object> toValue = new HashMap<>();
+        toValue.put("", "newVal");
+
+        HashMap<String, Object> updateMap = new HashMap<>();
+        updateMap.put("fieldKey", "professionalDetails");
+        updateMap.put("fromValue", fromValue);
+        updateMap.put("toValue", toValue);
+
+        wfRequest.setUpdateFieldValues(List.of(updateMap));
+
+        WfStatusEntity entity = new WfStatusEntity();
+        entity.setCurrentStatus(Constants.APPROVED_STATE);
+        entity.setRootOrg("rootOrg");
+        entity.setOrg("org");
+
+        when(wfStatusRepo.findByApplicationIdAndWfId("appId", "wfId")).thenReturn(entity);
+
+        service.updateDepartmentToPortalDBs(wfRequest);
+
+        verifyNoInteractions(requestService);
+    }
+
+    @Test
     void testUpdateUserDepartment_Success() {
         when(configuration.getLexCoreServiceHost()).thenReturn("http://localhost");
         when(configuration.getDepartmentUpdatePath()).thenReturn("/updateDept");

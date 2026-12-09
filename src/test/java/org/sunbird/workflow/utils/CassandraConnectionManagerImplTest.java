@@ -234,6 +234,43 @@ class CassandraConnectionManagerImplTest {
     }
 
     @Test
+    void testCreateCassandraConnectionWithKeySpaces_success_withConfiguredConsistencyLevel() throws Exception {
+        try (MockedStatic<PropertiesCache> propertiesCacheStatic = Mockito.mockStatic(PropertiesCache.class);
+             MockedStatic<CqlSession> cqlSessionStatic = Mockito.mockStatic(CqlSession.class);
+             MockedStatic<ProjectUtil> projectUtilStatic = Mockito.mockStatic(ProjectUtil.class)) {
+
+            PropertiesCache mockPropertiesCache = mock(PropertiesCache.class);
+            propertiesCacheStatic.when(PropertiesCache::getInstance).thenReturn(mockPropertiesCache);
+            when(mockPropertiesCache.getProperty(Constants.CASSANDRA_CONFIG_HOST)).thenReturn("host1");
+            when(mockPropertiesCache.getProperty(Constants.CORE_CONNECTIONS_PER_HOST_FOR_LOCAL)).thenReturn("1");
+            when(mockPropertiesCache.getProperty(Constants.CORE_CONNECTIONS_PER_HOST_FOR_REMOTE)).thenReturn("1");
+            when(mockPropertiesCache.getProperty(Constants.HEARTBEAT_INTERVAL)).thenReturn("30");
+
+            projectUtilStatic.when(() -> ProjectUtil.getConfigValue(Constants.SUNBIRD_CASSANDRA_CONSISTENCY_LEVEL))
+                    .thenReturn("ONE");
+
+            CqlSessionBuilder mockBuilder = mock(CqlSessionBuilder.class, Mockito.RETURNS_SELF);
+            CqlSession mockSession = mock(CqlSession.class);
+            when(mockBuilder.build()).thenReturn(mockSession);
+            cqlSessionStatic.when(CqlSession::builder).thenReturn(mockBuilder);
+
+            Metadata mockMetadata = mock(Metadata.class);
+            when(mockSession.getMetadata()).thenReturn(mockMetadata);
+            when(mockMetadata.getClusterName()).thenReturn(Optional.empty());
+            when(mockMetadata.getNodes()).thenReturn(Map.of());
+
+            Method method = CassandraConnectionManagerImpl.class
+                    .getDeclaredMethod("createCassandraConnectionWithKeySpaces", String.class);
+            method.setAccessible(true);
+            CassandraConnectionManagerImpl outer = mock(CassandraConnectionManagerImpl.class);
+
+            CqlSession result = (CqlSession) method.invoke(outer, (Object) null);
+
+            assertSame(mockSession, result);
+        }
+    }
+
+    @Test
     void testCreateCassandraConnectionWithKeySpaces_wrapsExceptionFromBuild() throws Exception {
         try (MockedStatic<PropertiesCache> propertiesCacheStatic = Mockito.mockStatic(PropertiesCache.class);
              MockedStatic<CqlSession> cqlSessionStatic = Mockito.mockStatic(CqlSession.class)) {
