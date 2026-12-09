@@ -282,7 +282,7 @@ class ConfigurationTest {
     }
 
     @Test
-    void testRemainingFieldAccessors() {
+    void testRemainingFieldAccessors_part1() {
         config.setAiAssessmentSpvAdminEmail(List.of("val1", "val2"));
         assertEquals(List.of("val1", "val2"), config.getAiAssessmentSpvAdminEmail());
         config.setAiAssessmentApprovalLink("aiAssessmentApprovalLink-value");
@@ -321,6 +321,10 @@ class ConfigurationTest {
         assertEquals("communityModeratorTransferTopic-value", config.getCommunityModeratorTransferTopic());
         config.setCommunityReadEndpoint("communityReadEndpoint-value");
         assertEquals("communityReadEndpoint-value", config.getCommunityReadEndpoint());
+    }
+
+    @Test
+    void testRemainingFieldAccessors_part2() {
         config.setCommunityServiceBaseUrl("communityServiceBaseUrl-value");
         assertEquals("communityServiceBaseUrl-value", config.getCommunityServiceBaseUrl());
         config.setContentReadEndPoint("contentReadEndPoint-value");
