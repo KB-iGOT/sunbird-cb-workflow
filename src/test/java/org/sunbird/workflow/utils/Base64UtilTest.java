@@ -207,4 +207,163 @@ class Base64UtilTest {
         assertEquals("", encoded);
     }
 
+    /**
+     * Covers the "exact multiple of 3 bytes, newlines enabled, no leftover bytes" branch:
+     * a trailing newline is appended with no padding characters.
+     */
+    @Test
+    void testEncodeWithDefaultFlags_exactMultipleOfThreeBytes_appendsTrailingNewlineWithoutPadding() {
+        byte[] input = {1, 2, 3, 4, 5, 6};
+        byte[] result = Base64Util.encode(input, Base64Util.DEFAULT);
+
+        String actual = new String(result);
+        assertFalse(actual.contains("="), "no padding expected for an exact multiple of 3 bytes");
+        assertTrue(actual.endsWith("\n"), "a trailing newline is still expected");
+    }
+
+    /**
+     * Covers the tail-carry-over branches in the Encoder (tailLen == 1 and tailLen == 2 at the
+     * top of process()), which a single-shot Base64Util.encode() call never reaches since it
+     * always invokes process() exactly once with finish=true. Feeding the input one byte at a
+     * time across repeated process() calls forces bytes to be buffered in Encoder.tail and
+     * carried into the next call, exactly like real streaming usage would.
+     */
+    @Test
+    void testEncoderProcess_streamedOneByteAtATime_matchesSingleShotEncode() {
+        byte[] input = "Hello, World!".getBytes(StandardCharsets.UTF_8); // 13 bytes, 13 % 3 == 1
+        String expected = new String(Base64Util.encode(input, Base64Util.NO_WRAP));
+
+        Base64Util.Encoder encoder = new Base64Util.Encoder(Base64Util.NO_WRAP, new byte[32]);
+        StringBuilder actual = new StringBuilder();
+        for (int i = 0; i < input.length; i++) {
+            encoder.process(input, i, 1, false);
+            actual.append(new String(encoder.output, 0, encoder.op));
+        }
+        encoder.process(input, input.length, 0, true);
+        actual.append(new String(encoder.output, 0, encoder.op));
+
+        assertEquals(expected, actual.toString());
+    }
+
+    /**
+     * Covers the tailLen == 1 success path at the top of process() (a 1-byte tail completed by
+     * >= 2 new bytes arriving in the same call), which requires a specific multi-call feed shape:
+     * one byte, then several more in a single later call. A one-byte-at-a-time feed never
+     * provides 2 new bytes in the same call, so it cannot reach this branch.
+     */
+    @Test
+    void testEncoderProcess_oneByteThenRestInOneChunk_matchesSingleShotEncode() {
+        byte[] input = "Hello, World!".getBytes(StandardCharsets.UTF_8);
+        String expected = new String(Base64Util.encode(input, Base64Util.NO_WRAP));
+
+        Base64Util.Encoder encoder = new Base64Util.Encoder(Base64Util.NO_WRAP, new byte[32]);
+        StringBuilder actual = new StringBuilder();
+        encoder.process(input, 0, 1, false);
+        actual.append(new String(encoder.output, 0, encoder.op));
+        encoder.process(input, 1, input.length - 1, true);
+        actual.append(new String(encoder.output, 0, encoder.op));
+
+        assertEquals(expected, actual.toString());
+    }
+
+    /**
+     * Covers the mid-stream line-wrap branch (a '\n' is inserted and the line-group counter reset
+     * partway through encoding, not just at the very end), which only fires once more than
+     * LINE_GROUPS (19) groups of 3 bytes - i.e. more than 57 bytes - are encoded in one call.
+     */
+    @Test
+    void testEncodeWithDefaultFlags_longInput_wrapsMidStream() {
+        byte[] input = new byte[70];
+        for (int i = 0; i < input.length; i++) {
+            input[i] = (byte) (i + 1);
+        }
+
+        byte[] result = Base64Util.encode(input, Base64Util.DEFAULT);
+        String actual = new String(result);
+
+        long newlineCount = actual.chars().filter(c -> c == '\n').count();
+        assertEquals(2, newlineCount, "expect one mid-stream line-wrap newline plus the trailing newline");
+    }
+
+    /**
+     * Covers completing a streamed 2-byte tail that lands exactly on the LINE_GROUPS (19th) group
+     * boundary, so finishing that tail group itself must insert the mid-stream line-wrap newline -
+     * a combination only reachable by leaving a 2-byte leftover (saveLeftoverBytes' len-2 branch)
+     * from a first chunk whose group count is one short of wrapping, then completing it in a second
+     * streamed chunk.
+     */
+    @Test
+    void testEncoderProcess_tailCompletionLandsOnLineWrapBoundary_matchesSingleShotEncode() {
+        byte[] input = new byte[66];
+        for (int i = 0; i < input.length; i++) {
+            input[i] = (byte) (i + 1);
+        }
+        String expected = new String(Base64Util.encode(input, Base64Util.DEFAULT));
+
+        Base64Util.Encoder encoder = new Base64Util.Encoder(Base64Util.DEFAULT, new byte[128]);
+        StringBuilder actual = new StringBuilder();
+        encoder.process(input, 0, 56, false);
+        actual.append(new String(encoder.output, 0, encoder.op));
+        encoder.process(input, 56, 10, true);
+        actual.append(new String(encoder.output, 0, encoder.op));
+
+        assertEquals(expected, actual.toString());
+    }
+
+    /**
+     * Same mid-stream line-wrap scenario as {@link #testEncodeWithDefaultFlags_longInput_wrapsMidStream()},
+     * but with the CRLF flag set, so the "insert '\r' before '\n'" branch (doCr == true) is exercised
+     * in the main full-groups loop, not just the DEFAULT (LF-only) path.
+     */
+    @Test
+    void testEncodeWithCrlfFlag_longInput_wrapsMidStreamWithCarriageReturn() {
+        byte[] input = new byte[70];
+        for (int i = 0; i < input.length; i++) {
+            input[i] = (byte) (i + 1);
+        }
+
+        byte[] result = Base64Util.encode(input, Base64Util.DEFAULT | Base64Util.CRLF);
+        String actual = new String(result);
+
+        long crlfCount = countOccurrences(actual, "\r\n");
+        assertEquals(2, crlfCount, "expect one mid-stream CRLF line-wrap plus the trailing CRLF");
+        assertFalse(actual.replace("\r\n", "").contains("\n"), "no bare LF should remain once CRLF is requested");
+    }
+
+    /**
+     * Same tail-completion-on-line-wrap-boundary scenario as
+     * {@link #testEncoderProcess_tailCompletionLandsOnLineWrapBoundary_matchesSingleShotEncode()},
+     * but with the CRLF flag set, so the "insert '\r' before '\n'" branch (doCr == true) is exercised
+     * inside completePendingTailGroup/encodeTwoLeftoverBytes/appendTrailingNewline too.
+     */
+    @Test
+    void testEncoderProcess_tailCompletionLandsOnLineWrapBoundaryWithCrlf_matchesSingleShotEncode() {
+        byte[] input = new byte[66];
+        for (int i = 0; i < input.length; i++) {
+            input[i] = (byte) (i + 1);
+        }
+        int flags = Base64Util.DEFAULT | Base64Util.CRLF;
+        String expected = new String(Base64Util.encode(input, flags));
+
+        Base64Util.Encoder encoder = new Base64Util.Encoder(flags, new byte[128]);
+        StringBuilder actual = new StringBuilder();
+        encoder.process(input, 0, 56, false);
+        actual.append(new String(encoder.output, 0, encoder.op));
+        encoder.process(input, 56, 10, true);
+        actual.append(new String(encoder.output, 0, encoder.op));
+
+        assertEquals(expected, actual.toString());
+        assertTrue(actual.toString().contains("\r\n"), "expect at least one CRLF line separator");
+    }
+
+    private static long countOccurrences(String haystack, String needle) {
+        long count = 0;
+        int index = 0;
+        while ((index = haystack.indexOf(needle, index)) != -1) {
+            count++;
+            index += needle.length();
+        }
+        return count;
+    }
+
 }

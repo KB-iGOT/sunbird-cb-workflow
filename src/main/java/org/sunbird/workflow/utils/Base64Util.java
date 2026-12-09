@@ -15,7 +15,7 @@ package org.sunbird.workflow.utils;
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-import java.io.UnsupportedEncodingException;
+import java.nio.charset.StandardCharsets;
 
 /**
  * Utilities for encoding and decoding the Base64 representation of
@@ -155,12 +155,7 @@ public class Base64Util {
      *              adheres to RFC 2045.
      */
     public static String encodeToString(byte[] input, int flags) {
-        try {
-            return new String(encode(input, flags), "US-ASCII");
-        } catch (UnsupportedEncodingException e) {
-            // US-ASCII is guaranteed to be available.
-            throw new AssertionError(e);
-        }
+        return new String(encode(input, flags), StandardCharsets.US_ASCII);
     }
 
     //  --------------------------------------------------------
@@ -180,12 +175,7 @@ public class Base64Util {
      *               adheres to RFC 2045.
      */
     public static String encodeToString(byte[] input, int offset, int len, int flags) {
-        try {
-            return new String(encode(input, offset, len, flags), "US-ASCII");
-        } catch (UnsupportedEncodingException e) {
-            // US-ASCII is guaranteed to be available.
-            throw new AssertionError(e);
-        }
+        return new String(encode(input, offset, len, flags), StandardCharsets.US_ASCII);
     }
 
     /**
@@ -217,41 +207,43 @@ public class Base64Util {
         Encoder encoder = new Encoder(flags, null);
 
         // Compute the exact length of the array we will produce.
-        int output_len = len / 3 * 4;
+        int outputLen = len / 3 * 4;
 
         // Account for the tail of the data and the padding bytes, if any.
-        if (encoder.do_padding) {
+        if (encoder.doPadding) {
             if (len % 3 > 0) {
-                output_len += 4;
+                outputLen += 4;
             }
         } else {
             switch (len % 3) {
                 case 0:
                     break;
                 case 1:
-                    output_len += 2;
+                    outputLen += 2;
                     break;
                 case 2:
-                    output_len += 3;
+                    outputLen += 3;
+                    break;
+                default:
                     break;
             }
         }
 
         // Account for the newlines, if any.
-        if (encoder.do_newline && len > 0) {
-            output_len += (((len - 1) / (3 * Encoder.LINE_GROUPS)) + 1) *
-                    (encoder.do_cr ? 2 : 1);
+        if (encoder.doNewline && len > 0) {
+            outputLen += (((len - 1) / (3 * Encoder.LINE_GROUPS)) + 1) *
+                    (encoder.doCr ? 2 : 1);
         }
 
-        encoder.output = new byte[output_len];
+        encoder.output = new byte[outputLen];
         encoder.process(input, offset, len, true);
 
-        assert encoder.op == output_len;
+        assert encoder.op == outputLen;
 
         return encoder.output;
     }
 
-    /* package */ static abstract class Coder {
+    /* package */ abstract static class Coder {
         public byte[] output;
         public int op;
 
@@ -282,7 +274,7 @@ public class Base64Util {
          * Lookup table for turning bytes into their position in the
          * Base64 alphabet.
          */
-        private static final int DECODE[] = {
+        private static final int[] DECODE = {
                 -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
                 -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
                 -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 62, -1, -1, -1, 63,
@@ -305,7 +297,7 @@ public class Base64Util {
          * Decode lookup table for the "web safe" variant (RFC 3548
          * sec. 4) where - and _ replace + and /.
          */
-        private static final int DECODE_WEBSAFE[] = {
+        private static final int[] DECODE_WEBSAFE = {
                 -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
                 -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
                 -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 62, -1, -1,
@@ -329,7 +321,7 @@ public class Base64Util {
          */
         private static final int SKIP = -1;
         private static final int EQUALS = -2;
-        final private int[] alphabet;
+        private final int[] alphabet;
         /**
          * States 0-3 are reading through the next input tuple.
          * State 4 is having read one '=' and expecting exactly
@@ -491,6 +483,9 @@ public class Base64Util {
                             return false;
                         }
                         break;
+
+                    default:
+                        break;
                 }
             }
 
@@ -510,9 +505,10 @@ public class Base64Util {
                 case 0:
                     // Output length is a multiple of three.  Fine.
                     break;
-                case 1:
-                    // Read one extra input byte, which isn't enough to
+                case 1, 4:
+                    // case 1: Read one extra input byte, which isn't enough to
                     // make another output byte.  Illegal.
+                    // case 4: Read one padding '=' when we expected 2.  Illegal.
                     this.state = 6;
                     return false;
                 case 2:
@@ -526,13 +522,11 @@ public class Base64Util {
                     output[op++] = (byte) (value >> 10);
                     output[op++] = (byte) (value >> 2);
                     break;
-                case 4:
-                    // Read one padding '=' when we expected 2.  Illegal.
-                    this.state = 6;
-                    return false;
                 case 5:
                     // Read all the padding '='s we expected and no more.
                     // Fine.
+                    break;
+                default:
                     break;
             }
 
@@ -554,7 +548,7 @@ public class Base64Util {
          * Lookup table for turning Base64 alphabet positions (6 bits)
          * into output bytes.
          */
-        private static final byte ENCODE[] = {
+        private static final byte[] ENCODE = {
                 'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P',
                 'Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X', 'Y', 'Z', 'a', 'b', 'c', 'd', 'e', 'f',
                 'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 'o', 'p', 'q', 'r', 's', 't', 'u', 'v',
@@ -565,32 +559,32 @@ public class Base64Util {
          * Lookup table for turning Base64 alphabet positions (6 bits)
          * into output bytes.
          */
-        private static final byte ENCODE_WEBSAFE[] = {
+        private static final byte[] ENCODE_WEBSAFE = {
                 'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P',
                 'Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X', 'Y', 'Z', 'a', 'b', 'c', 'd', 'e', 'f',
                 'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 'o', 'p', 'q', 'r', 's', 't', 'u', 'v',
                 'w', 'x', 'y', 'z', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '-', '_',
         };
-        final public boolean do_padding;
-        final public boolean do_newline;
-        final public boolean do_cr;
-        final private byte[] tail;
-        final private byte[] alphabet;
+        public final boolean doPadding;
+        public final boolean doNewline;
+        public final boolean doCr;
+        private final byte[] tail;
+        private final byte[] alphabet;
         /* package */ int tailLen;
         private int count;
 
         public Encoder(int flags, byte[] output) {
             this.output = output;
 
-            do_padding = (flags & NO_PADDING) == 0;
-            do_newline = (flags & NO_WRAP) == 0;
-            do_cr = (flags & CRLF) != 0;
+            doPadding = (flags & NO_PADDING) == 0;
+            doNewline = (flags & NO_WRAP) == 0;
+            doCr = (flags & CRLF) != 0;
             alphabet = ((flags & URL_SAFE) == 0) ? ENCODE : ENCODE_WEBSAFE;
 
             tail = new byte[2];
             tailLen = 0;
 
-            count = do_newline ? LINE_GROUPS : -1;
+            count = doNewline ? LINE_GROUPS : -1;
         }
 
         /**
@@ -605,16 +599,49 @@ public class Base64Util {
             // Using local variables makes the encoder about 9% faster.
             final byte[] alphabet = this.alphabet;
             final byte[] output = this.output;
-            int op = 0;
-            int count = this.count;
-
-            int p = offset;
             len += offset;
-            int v = -1;
+
+            // cursor[0] = p (input position), cursor[1] = op (output position), cursor[2] = count
+            int[] cursor = {offset, 0, this.count};
 
             // First we need to concatenate the tail of the previous call
             // with any input bytes available now and see if we can empty
             // the tail.
+            completePendingTailGroup(input, len, alphabet, output, cursor);
+
+            // At this point either there is no tail, or there are fewer
+            // than 3 bytes of input available.
+
+            // The main loop, turning 3 input bytes into 4 output bytes on
+            // each iteration.
+            encodeFullGroups(input, len, alphabet, output, cursor);
+
+            if (finish) {
+                // Finish up the tail of the input.  Note that we need to
+                // consume any bytes in tail before any bytes
+                // remaining in input; there should be at most two bytes
+                // total.
+                finishEncoding(input, len, alphabet, output, cursor);
+
+                assert tailLen == 0;
+                assert cursor[0] == len;
+            } else {
+                // Save the leftovers in tail to be consumed on the next
+                // call to encodeInternal.
+                saveLeftoverBytes(input, cursor[0], len);
+            }
+
+            this.op = cursor[1];
+            this.count = cursor[2];
+
+            return true;
+        }
+
+        private void completePendingTailGroup(byte[] input, int len, byte[] alphabet, byte[] output, int[] cursor) {
+            int p = cursor[0];
+            int op = cursor[1];
+            int groupCount = cursor[2];
+            int v = -1;
 
             switch (tailLen) {
                 case 0:
@@ -630,7 +657,6 @@ public class Base64Util {
                                 (input[p++] & 0xff);
                         tailLen = 0;
                     }
-                    ;
                     break;
 
                 case 2:
@@ -642,6 +668,9 @@ public class Base64Util {
                         tailLen = 0;
                     }
                     break;
+
+                default:
+                    break;
             }
 
             if (v != -1) {
@@ -649,20 +678,25 @@ public class Base64Util {
                 output[op++] = alphabet[(v >> 12) & 0x3f];
                 output[op++] = alphabet[(v >> 6) & 0x3f];
                 output[op++] = alphabet[v & 0x3f];
-                if (--count == 0) {
-                    if (do_cr) output[op++] = '\r';
+                if (--groupCount == 0) {
+                    if (doCr) output[op++] = '\r';
                     output[op++] = '\n';
-                    count = LINE_GROUPS;
+                    groupCount = LINE_GROUPS;
                 }
             }
 
-            // At this point either there is no tail, or there are fewer
-            // than 3 bytes of input available.
+            cursor[0] = p;
+            cursor[1] = op;
+            cursor[2] = groupCount;
+        }
 
-            // The main loop, turning 3 input bytes into 4 output bytes on
-            // each iteration.
+        private void encodeFullGroups(byte[] input, int len, byte[] alphabet, byte[] output, int[] cursor) {
+            int p = cursor[0];
+            int op = cursor[1];
+            int groupCount = cursor[2];
+
             while (p + 3 <= len) {
-                v = ((input[p] & 0xff) << 16) |
+                int v = ((input[p] & 0xff) << 16) |
                         ((input[p + 1] & 0xff) << 8) |
                         (input[p + 2] & 0xff);
                 output[op] = alphabet[(v >> 18) & 0x3f];
@@ -671,71 +705,87 @@ public class Base64Util {
                 output[op + 3] = alphabet[v & 0x3f];
                 p += 3;
                 op += 4;
-                if (--count == 0) {
-                    if (do_cr) output[op++] = '\r';
+                if (--groupCount == 0) {
+                    if (doCr) output[op++] = '\r';
                     output[op++] = '\n';
-                    count = LINE_GROUPS;
+                    groupCount = LINE_GROUPS;
                 }
             }
 
-            if (finish) {
-                // Finish up the tail of the input.  Note that we need to
-                // consume any bytes in tail before any bytes
-                // remaining in input; there should be at most two bytes
-                // total.
+            cursor[0] = p;
+            cursor[1] = op;
+            cursor[2] = groupCount;
+        }
 
-                if (p - tailLen == len - 1) {
-                    int t = 0;
-                    v = ((tailLen > 0 ? tail[t++] : input[p++]) & 0xff) << 4;
-                    tailLen -= t;
-                    output[op++] = alphabet[(v >> 6) & 0x3f];
-                    output[op++] = alphabet[v & 0x3f];
-                    if (do_padding) {
-                        output[op++] = '=';
-                        output[op++] = '=';
-                    }
-                    if (do_newline) {
-                        if (do_cr) output[op++] = '\r';
-                        output[op++] = '\n';
-                    }
-                } else if (p - tailLen == len - 2) {
-                    int t = 0;
-                    v = (((tailLen > 1 ? tail[t++] : input[p++]) & 0xff) << 10) |
-                            (((tailLen > 0 ? tail[t++] : input[p++]) & 0xff) << 2);
-                    tailLen -= t;
-                    output[op++] = alphabet[(v >> 12) & 0x3f];
-                    output[op++] = alphabet[(v >> 6) & 0x3f];
-                    output[op++] = alphabet[v & 0x3f];
-                    if (do_padding) {
-                        output[op++] = '=';
-                    }
-                    if (do_newline) {
-                        if (do_cr) output[op++] = '\r';
-                        output[op++] = '\n';
-                    }
-                } else if (do_newline && op > 0 && count != LINE_GROUPS) {
-                    if (do_cr) output[op++] = '\r';
-                    output[op++] = '\n';
-                }
+        private void finishEncoding(byte[] input, int len, byte[] alphabet, byte[] output, int[] cursor) {
+            int p = cursor[0];
+            int op = cursor[1];
+            int groupCount = cursor[2];
 
-                assert tailLen == 0;
-                assert p == len;
-            } else {
-                // Save the leftovers in tail to be consumed on the next
-                // call to encodeInternal.
-
-                if (p == len - 1) {
-                    tail[tailLen++] = input[p];
-                } else if (p == len - 2) {
-                    tail[tailLen++] = input[p];
-                    tail[tailLen++] = input[p + 1];
-                }
+            if (p - tailLen == len - 1) {
+                encodeOneLeftoverByte(input, alphabet, output, cursor);
+            } else if (p - tailLen == len - 2) {
+                encodeTwoLeftoverBytes(input, alphabet, output, cursor);
+            } else if (doNewline && op > 0 && groupCount != LINE_GROUPS) {
+                appendTrailingNewline(output, cursor);
             }
+        }
 
-            this.op = op;
-            this.count = count;
+        private void encodeOneLeftoverByte(byte[] input, byte[] alphabet, byte[] output, int[] cursor) {
+            int p = cursor[0];
+            int op = cursor[1];
+            int t = 0;
+            int v = ((tailLen > 0 ? tail[t++] : input[p++]) & 0xff) << 4;
+            tailLen -= t;
+            output[op++] = alphabet[(v >> 6) & 0x3f];
+            output[op++] = alphabet[v & 0x3f];
+            if (doPadding) {
+                output[op++] = '=';
+                output[op++] = '=';
+            }
+            if (doNewline) {
+                if (doCr) output[op++] = '\r';
+                output[op++] = '\n';
+            }
+            cursor[0] = p;
+            cursor[1] = op;
+        }
 
-            return true;
+        private void encodeTwoLeftoverBytes(byte[] input, byte[] alphabet, byte[] output, int[] cursor) {
+            int p = cursor[0];
+            int op = cursor[1];
+            int t = 0;
+            int v = (((tailLen > 1 ? tail[t++] : input[p++]) & 0xff) << 10) |
+                    (((tailLen > 0 ? tail[t++] : input[p++]) & 0xff) << 2);
+            tailLen -= t;
+            output[op++] = alphabet[(v >> 12) & 0x3f];
+            output[op++] = alphabet[(v >> 6) & 0x3f];
+            output[op++] = alphabet[v & 0x3f];
+            if (doPadding) {
+                output[op++] = '=';
+            }
+            if (doNewline) {
+                if (doCr) output[op++] = '\r';
+                output[op++] = '\n';
+            }
+            cursor[0] = p;
+            cursor[1] = op;
+        }
+
+        private void appendTrailingNewline(byte[] output, int[] cursor) {
+            int op = cursor[1];
+            if (doCr) output[op++] = '\r';
+            output[op++] = '\n';
+            cursor[1] = op;
+        }
+
+        private void saveLeftoverBytes(byte[] input, int p, int len) {
+            if (p == len - 1) {
+                tail[tailLen++] = input[p];
+            } else if (p == len - 2) {
+                tail[tailLen++] = input[p];
+                tail[tailLen++] = input[p + 1];
+            }
         }
     }
 }

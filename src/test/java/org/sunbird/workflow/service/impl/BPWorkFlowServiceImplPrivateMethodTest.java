@@ -1,5 +1,6 @@
 package org.sunbird.workflow.service.impl;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.commons.csv.CSVFormat;
 import org.apache.commons.csv.CSVParser;
@@ -9,16 +10,29 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.web.multipart.MultipartFile;
 import org.sunbird.workflow.config.Configuration;
 import org.sunbird.workflow.config.Constants;
+import org.sunbird.workflow.exception.ApplicationException;
 import org.sunbird.workflow.exception.InvalidDataInputException;
 import org.sunbird.workflow.models.*;
 import org.sunbird.workflow.postgres.entity.WfStatusEntity;
 import org.sunbird.workflow.postgres.repo.WfStatusRepo;
+import org.sunbird.workflow.producer.Producer;
+import org.sunbird.workflow.service.ContentReadService;
+import org.sunbird.workflow.service.Workflowservice;
+import org.sunbird.workflow.utils.AccessTokenValidator;
+import org.sunbird.workflow.utils.CassandraOperation;
+import org.sunbird.workflow.utils.ElasticsearchServiceManager;
+import org.sunbird.workflow.utils.UserUtil;
 
+import java.io.File;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.nio.file.Files;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.*;
@@ -35,13 +49,9 @@ class BPWorkFlowServiceImplPrivateMethodTest {
     private static final ZoneId APPLICATION_TIMEZONE = ZoneId.of("Asia/Kolkata");
     private static final String TIMEZONE_STRING = "Asia/Kolkata";
 
-    private static BPWorkFlowServiceImpl newService() {
-        return new BPWorkFlowServiceImpl(null, null, null, null, null, null, null, null, null, null, null);
-    }
-
     @BeforeEach
     void setUp() {
-        bpWorkFlowService = newService();
+        bpWorkFlowService = newBPWorkFlowServiceImpl();
         configuration = mock(Configuration.class);
         when(configuration.getSunbirdTimeZone()).thenReturn(TIMEZONE_STRING);
         try {
@@ -57,6 +67,13 @@ class BPWorkFlowServiceImplPrivateMethodTest {
         }
     }
 
+    private static BPWorkFlowServiceImpl newBPWorkFlowServiceImpl() {
+        return new BPWorkFlowServiceImpl(mock(Workflowservice.class), mock(CassandraOperation.class),
+                mock(RequestServiceImpl.class), mock(Configuration.class), mock(WfStatusRepo.class),
+                mock(AccessTokenValidator.class), new ObjectMapper(), mock(Producer.class),
+                mock(ContentReadService.class), mock(UserUtil.class), mock(ElasticsearchServiceManager.class));
+    }
+
     private String invokeProcessApprovalStatus(Response response, String wfId) throws Exception {
         Method method = BPWorkFlowServiceImpl.class.getDeclaredMethod("processApprovalStatus", Response.class, String.class);
         method.setAccessible(true);
@@ -66,7 +83,7 @@ class BPWorkFlowServiceImplPrivateMethodTest {
     @Test
     void testProcessApprovalStatus_okStatus_returnsUpdated() throws Exception {
         // Setup
-        BPWorkFlowServiceImpl service = newService();
+        BPWorkFlowServiceImpl service = newBPWorkFlowServiceImpl();
         ObjectMapper newMapper = new ObjectMapper();
         setField(service, "mapper", newMapper);
 
@@ -468,17 +485,17 @@ class BPWorkFlowServiceImplPrivateMethodTest {
     @Test
     void testSaveAdminEnrollUserIntoWfStatus() throws Exception {
         // Create instance of class under test
-        BPWorkFlowServiceImpl service = newService();
+        BPWorkFlowServiceImpl service = newBPWorkFlowServiceImpl();
 
         // Mock dependencies
         WfStatusRepo wfStatusRepo = mock(WfStatusRepo.class);
         ObjectMapper newMapper = mock(ObjectMapper.class);
-        Configuration configuration = mock(Configuration.class);
+        Configuration localConfiguration = mock(Configuration.class);
 
         // Inject mocks via reflection
         setPrivateField(service, "wfStatusRepo", wfStatusRepo);
         setPrivateField(service, "mapper", newMapper);
-        setPrivateField(service, "configuration", configuration);
+        setPrivateField(service, "configuration", localConfiguration);
 
         // Prepare test data
         String rootOrg = "rootOrg";
@@ -716,5 +733,220 @@ class BPWorkFlowServiceImplPrivateMethodTest {
         method.setAccessible(true);
         boolean result = (boolean) method.invoke(bpWorkFlowService, courseBatchDetails, "regularprogram", batchDetailsMap);
         assertTrue(result, "Should allow same-day enrollment when primaryCategory is Blended Program");
+    }
+
+    @Test
+    void testEscapeSpecialCharacters_nullOrEmptyValue_logsAndReturnsEmptyString() {
+        String resultForNull = ReflectionTestUtils.invokeMethod(bpWorkFlowService, "escapeSpecialCharacters", (String) null);
+        String resultForEmpty = ReflectionTestUtils.invokeMethod(bpWorkFlowService, "escapeSpecialCharacters", "");
+
+        assertEquals("", resultForNull);
+        assertEquals("", resultForEmpty);
+    }
+
+    @Test
+    void testEscapeSpecialCharacters_valueWithComma_isQuotedAndEscaped() {
+        String result = ReflectionTestUtils.invokeMethod(bpWorkFlowService, "escapeSpecialCharacters", "a,b\"c");
+
+        assertEquals("\"a,b\"\"c\"", result);
+    }
+
+    @Test
+    void testIsValidFileFormat_nullFileName_returnsFalse() {
+        boolean result = ReflectionTestUtils.invokeMethod(bpWorkFlowService, "isValidFileFormat", (String) null);
+
+        assertFalse(result);
+    }
+
+    @Test
+    void testIsValidFileFormat_nonCsvExtension_returnsFalse() {
+        boolean result = ReflectionTestUtils.invokeMethod(bpWorkFlowService, "isValidFileFormat", "data.txt");
+
+        assertFalse(result);
+    }
+
+    @Test
+    void testShouldOverride_sameRole_returnsFalse() {
+        boolean result = ReflectionTestUtils.invokeMethod(bpWorkFlowService, "shouldOverride", Constants.PC, Constants.PC);
+
+        assertFalse(result);
+    }
+
+    @Test
+    void testShouldOverride_incomingPc_returnsTrue() {
+        boolean result = ReflectionTestUtils.invokeMethod(bpWorkFlowService, "shouldOverride", Constants.MDO, Constants.PC);
+
+        assertTrue(result);
+    }
+
+    @Test
+    void testShouldOverride_incomingMdoOverExistingSelf_returnsTrue() {
+        boolean result = ReflectionTestUtils.invokeMethod(bpWorkFlowService, "shouldOverride", Constants.SELF, Constants.MDO);
+
+        assertTrue(result);
+    }
+
+    @Test
+    void testShouldOverride_incomingMdoOverExistingPc_returnsFalse() {
+        boolean result = ReflectionTestUtils.invokeMethod(bpWorkFlowService, "shouldOverride", Constants.PC, Constants.MDO);
+
+        assertFalse(result);
+    }
+
+    @Test
+    void testFindRoleFromOrg_rolesNull_returnsNull() {
+        Map<String, Object> org = new HashMap<>();
+        String result = ReflectionTestUtils.invokeMethod(bpWorkFlowService, "findRoleFromOrg", org);
+
+        assertNull(result);
+    }
+
+    @Test
+    void testFindRoleFromOrg_withProgramCoordinatorRole_returnsPc() {
+        Map<String, Object> org = new HashMap<>();
+        org.put(Constants.ROLES, List.of(Constants.PROGRAM_COORDINATOR));
+        String result = ReflectionTestUtils.invokeMethod(bpWorkFlowService, "findRoleFromOrg", org);
+
+        assertEquals(Constants.PC, result);
+    }
+
+    @Test
+    void testFindRoleFromOrg_withMdoAdminRole_returnsMdo() {
+        Map<String, Object> org = new HashMap<>();
+        org.put(Constants.ROLES, List.of(Constants.MDO_ADMIN));
+        String result = ReflectionTestUtils.invokeMethod(bpWorkFlowService, "findRoleFromOrg", org);
+
+        assertEquals(Constants.MDO, result);
+    }
+
+    @Test
+    void testFindRoleFromOrg_withUnrelatedRole_returnsNull() {
+        Map<String, Object> org = new HashMap<>();
+        org.put(Constants.ROLES, List.of("SOME_OTHER_ROLE"));
+        String result = ReflectionTestUtils.invokeMethod(bpWorkFlowService, "findRoleFromOrg", org);
+
+        assertNull(result);
+    }
+
+    @Test
+    void testFinalizeApplicationStatusAndBuildResponse_jsonProcessingException_logsAndStillSaves() throws Exception {
+        BPWorkFlowServiceImpl service = newBPWorkFlowServiceImpl();
+        WfStatusRepo wfStatusRepo = mock(WfStatusRepo.class);
+        ObjectMapper throwingMapper = mock(ObjectMapper.class);
+        setPrivateField(service, "wfStatusRepo", wfStatusRepo);
+        setPrivateField(service, "mapper", throwingMapper);
+
+        when(throwingMapper.writeValueAsString(any())).thenThrow(new JsonProcessingException("boom") {});
+
+        WfStatusEntity applicationStatus = new WfStatusEntity();
+        WfRequest wfRequest = new WfRequest();
+        wfRequest.setDeptName("IT");
+        wfRequest.setComment("comment");
+        wfRequest.setUpdateFieldValues(new ArrayList<>());
+
+        Method method = BPWorkFlowServiceImpl.class.getDeclaredMethod("finalizeApplicationStatusAndBuildResponse",
+                WfStatusEntity.class, WfRequest.class, String.class, String.class);
+        method.setAccessible(true);
+        Response response = (Response) method.invoke(service, applicationStatus, wfRequest, "wf-json-ex", "SOME_STATUS");
+
+        assertEquals(200, ((org.springframework.http.HttpStatus) response.get("status")).value());
+        assertEquals("IT", applicationStatus.getDeptName());
+        verify(wfStatusRepo).save(applicationStatus);
+    }
+
+    @Test
+    void testDeleteTempFile_ioExceptionOnDelete_logsWarningWithoutThrowing() throws Exception {
+        File nonEmptyDir = Files.createTempDirectory("bp-delete-test").toFile();
+        File innerFile = new File(nonEmptyDir, "inner.txt");
+        assertTrue(innerFile.createNewFile());
+
+        try {
+            // Files.delete on a non-empty directory throws DirectoryNotEmptyException (an IOException),
+            // which deleteTempFile is expected to swallow and log rather than propagate.
+            assertDoesNotThrow(() -> ReflectionTestUtils.invokeMethod(bpWorkFlowService, "deleteTempFile", nonEmptyDir));
+            assertTrue(nonEmptyDir.exists());
+        } finally {
+            innerFile.delete();
+            nonEmptyDir.delete();
+        }
+    }
+
+    @Test
+    void testProcessApprovalStatus_mapperThrowsJsonProcessingException_throwsApplicationException() throws Exception {
+        BPWorkFlowServiceImpl service = newBPWorkFlowServiceImpl();
+        ObjectMapper throwingMapper = mock(ObjectMapper.class);
+        setField(service, "mapper", throwingMapper);
+        when(throwingMapper.writeValueAsString(any())).thenThrow(new JsonProcessingException("boom") {});
+
+        Response response = new Response();
+
+        ApplicationException thrown = assertThrows(ApplicationException.class,
+                () -> ReflectionTestUtils.invokeMethod(service, "processApprovalStatus", response, "wf-json-ex"));
+        assertEquals(Constants.WORKFLOW_PARSING_ERROR_MESSAGE, thrown.getMessage());
+    }
+
+    @Test
+    void testPrepareCsvResponse_ioExceptionDuringWrite_returnsInternalServerError() throws Exception {
+        // writeUpdatedCsv derives its output path by replacing ".csv" with "_updated.csv" and
+        // resolving it under java.io.tmpdir; pre-creating a directory at that exact path forces
+        // Files.newBufferedWriter to fail, exercising prepareCsvResponse's IOException branch.
+        String originalFileName = "bp-csv-collision-" + System.nanoTime() + ".csv";
+        String updatedFileName = originalFileName.replace(".csv", "_updated.csv");
+        File collisionDir = new File(System.getProperty("java.io.tmpdir"), updatedFileName);
+        Files.createDirectories(collisionDir.toPath());
+
+        try {
+            MultipartFile file = mock(MultipartFile.class);
+            when(file.getOriginalFilename()).thenReturn(originalFileName);
+
+            ResponseEntity<Object> result = ReflectionTestUtils.invokeMethod(
+                    bpWorkFlowService, "prepareCsvResponse", file, new ArrayList<String[]>());
+
+            assertNotNull(result);
+            assertEquals(HttpStatus.INTERNAL_SERVER_ERROR, result.getStatusCode());
+        } finally {
+            Files.deleteIfExists(collisionDir.toPath());
+        }
+    }
+
+    @Test
+    void testPrepareCsvResponse_nullOriginalFilename_fallsBackToDefaultNameAndSucceeds() throws Exception {
+        File fallbackFile = new File(System.getProperty("java.io.tmpdir"), "upload_updated.csv");
+
+        try {
+            MultipartFile file = mock(MultipartFile.class);
+            when(file.getOriginalFilename()).thenReturn(null);
+
+            ResponseEntity<Object> result = ReflectionTestUtils.invokeMethod(
+                    bpWorkFlowService, "prepareCsvResponse", file, new ArrayList<String[]>());
+
+            assertNotNull(result);
+            assertEquals(HttpStatus.OK, result.getStatusCode());
+        } finally {
+            Files.deleteIfExists(fallbackFile.toPath());
+        }
+    }
+
+    @Test
+    void testWriteApprovalDataToCsv_fileWriterTargetIsDirectory_throwsApplicationException() throws Exception {
+        // writeApprovalDataToCsv resolves its path as tempDir/<originalFileName>_log.csv; pre-creating
+        // a directory at that exact path makes `new FileWriter(csvFilePath)` fail, exercising the
+        // IOException -> ApplicationException branch.
+        String originalFileName = "bp-log-collision-" + System.nanoTime();
+        String csvFileName = originalFileName + "_log.csv";
+        File collisionDir = new File(System.getProperty("java.io.tmpdir"), csvFileName);
+        Files.createDirectories(collisionDir.toPath());
+
+        try {
+            List<LinkedHashMap<String, String>> logs = new ArrayList<>();
+            LinkedHashMap<String, String> logEntry = new LinkedHashMap<>();
+            logEntry.put("col", "value");
+            logs.add(logEntry);
+
+            assertThrows(ApplicationException.class,
+                    () -> bpWorkFlowService.writeApprovalDataToCsv(logs, originalFileName));
+        } finally {
+            Files.deleteIfExists(collisionDir.toPath());
+        }
     }
 }

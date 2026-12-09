@@ -19,13 +19,12 @@ import org.sunbird.workflow.models.SunbirdApiRespParam;
  */
 public class ProjectUtil {
 
+	private ProjectUtil() {
+	}
+
 	static Logger logger = LogManager.getLogger(ProjectUtil.class);
 
-	public static PropertiesCache propertiesCache;
-
-	static {
-		propertiesCache = PropertiesCache.getInstance();
-	}
+	private static final PropertiesCache propertiesCache = PropertiesCache.getInstance();
 
 	public static String getConfigValue(String key) {
 		if (StringUtils.isNotBlank(System.getenv(key))) {
@@ -46,13 +45,13 @@ public class ProjectUtil {
 	}
 
 	public static boolean isValidEmail(String email) {
-		String emailRegex = "^[a-zA-Z0-9_+&*-]+(?:\\." + "[a-zA-Z0-9_+&*-]+)*@" + "(?:[a-zA-Z0-9-]+\\.)+[a-z"
+		String emailRegex = "^[a-zA-Z0-9_+&*-]++(?:\\." + "[a-zA-Z0-9_+&*-]++)*+@" + "(?:[a-zA-Z0-9-]++\\.)++[a-z"
 				+ "A-Z]{2,7}$";
 		Pattern pat = Pattern.compile(emailRegex);
 		return pat.matcher(email).matches();
 	}
 
-	public static Boolean isValidMobileNumber(String mobileNumber) {
+	public static boolean isValidMobileNumber(String mobileNumber) {
 		String contactNumberRegex = "^\\d{10}$";
 		Pattern pat = Pattern.compile(contactNumberRegex);
 		return pat.matcher(mobileNumber).matches();

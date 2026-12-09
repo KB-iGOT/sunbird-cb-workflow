@@ -15,7 +15,6 @@ import org.json.JSONTokener;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
-import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Service;
 import org.springframework.util.ObjectUtils;
 import org.sunbird.workflow.config.Configuration;
@@ -28,10 +27,7 @@ import org.sunbird.workflow.postgres.repo.WfStatusRepo;
 import org.sunbird.workflow.producer.Producer;
 import org.sunbird.workflow.service.ServiceHistoryApprovalEventService;
 import org.sunbird.workflow.service.UserProfileWfService;
-import org.sunbird.workflow.service.Workflowservice;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.gson.Gson;
 
@@ -41,31 +37,20 @@ public class UserProfileWfServiceImpl implements UserProfileWfService {
 	private Logger logger = LoggerFactory.getLogger(UserProfileWfServiceImpl.class);
 
 	private final RequestServiceImpl requestServiceImpl;
-
 	private final Configuration configuration;
-
 	private final ObjectMapper mapper;
-
 	private final WfStatusRepo wfStatusRepo;
-
 	private final WorkflowServiceImpl workflowService;
-
 	private final RedisCacheMgr redisCacheMgr;
-
 	private final Producer producer;
-
 	private final ServiceHistoryApprovalEventService serviceHistoryApprovalEventService;
 
     private final List<String> stateOrMinistry = Arrays.asList("16", "2048");
 
-	public UserProfileWfServiceImpl(RequestServiceImpl requestServiceImpl,
-			Configuration configuration,
-			ObjectMapper mapper,
-			WfStatusRepo wfStatusRepo,
-			@Qualifier("workflowServiceImpl") WorkflowServiceImpl workflowService,
-			RedisCacheMgr redisCacheMgr,
-			Producer producer,
-			ServiceHistoryApprovalEventService serviceHistoryApprovalEventService) {
+	public UserProfileWfServiceImpl(RequestServiceImpl requestServiceImpl, Configuration configuration,
+			ObjectMapper mapper, WfStatusRepo wfStatusRepo,
+			@Qualifier("workflowServiceImpl") WorkflowServiceImpl workflowService, RedisCacheMgr redisCacheMgr,
+			Producer producer, ServiceHistoryApprovalEventService serviceHistoryApprovalEventService) {
 		this.requestServiceImpl = requestServiceImpl;
 		this.configuration = configuration;
 		this.mapper = mapper;
@@ -97,8 +82,12 @@ public class UserProfileWfServiceImpl implements UserProfileWfService {
 		try {
 			String deptNameUpdated = migrationUpdate(wfRequest);
 			Map<String, Object> readData = (Map<String, Object>) userProfileRead(wfRequest.getApplicationId());
-			if (null != readData && !Constants.OK.equals(readData.get(Constants.RESPONSE_CODE))) {
-				logger.error("user not found" + ((Map<String, Object>) readData.get(Constants.PARAMS)).get(Constants.ERROR_MESSAGE));
+			if (null == readData || !Constants.OK.equals(readData.get(Constants.RESPONSE_CODE))) {
+				if (null != readData) {
+					logger.error("user not found: {}", ((Map<String, Object>) readData.get(Constants.PARAMS)).get(Constants.ERROR_MESSAGE));
+				} else {
+					logger.error("user not found: no response from profile service");
+				}
 				failedCase(wfRequest);
 				return;
 			}
@@ -121,22 +110,17 @@ public class UserProfileWfServiceImpl implements UserProfileWfService {
 
 			String previousProfileStatus = profileDetails == null ? null
 					: (String) profileDetails.get(Constants.PROFILE_STATUS);
-			Map<String, Object> updateRequest = updateRequestWithWF(wfRequest.getApplicationId(), wfRequest.getUpdateFieldValues(), profileDetails);
+			Map<String, Object> updateRequest = updateRequestWithWF(wfRequest.getUpdateFieldValues(), profileDetails);
 			if (null == updateRequest) {
 				logger.error("user profile datatype error");
 				failedCase(wfRequest);
 				return;
 			}
 			//This field is updated via approval
-			/*if (validateJsonAgainstSchema(updateRequest)) {
-				updateRequest.put(Constants.VERIFIED_KARMAYOGI, true);
-			} else {
-				updateRequest.put(Constants.VERIFIED_KARMAYOGI, false);
-			}*/
 			Map<String, Object> updateUserApiResp = requestServiceImpl
 					.fetchResultUsingPatch(configuration.getLmsServiceHost() + configuration.getUserProfileUpdateEndPoint(), getUpdateRequest(wfRequest, updateRequest), getHeaders());
 			if (null != updateUserApiResp && !Constants.OK.equals(updateUserApiResp.get(Constants.RESPONSE_CODE))) {
-				logger.error("user update failed" + ((Map<String, Object>) updateUserApiResp.get(Constants.PARAMS)).get(Constants.ERROR_MESSAGE));
+				logger.error("user update failed: {}", ((Map<String, Object>) updateUserApiResp.get(Constants.PARAMS)).get(Constants.ERROR_MESSAGE));
 				failedCase(wfRequest);
 			} else {
 				String cacheKey = Constants.USER_BASIC_PROFILE_REDIS_KEY_PREFIX + existingUserResponse.get(Constants.USER_ID);
@@ -185,50 +169,72 @@ public class UserProfileWfServiceImpl implements UserProfileWfService {
 		}
 	}
 
-	public Map<String, Object> updateRequestWithWF(String uuid, List<HashMap<String, Object>> wfRequestParamList, Map<String, Object> existingProfileDetail) {
-		Map<String, Object> exitingProfileDetailCopy = deepCopyObject(existingProfileDetail);
+	public Map<String, Object> updateRequestWithWF(List<HashMap<String, Object>> wfRequestParamList, Map<String, Object> existingProfileDetail) {
 		try {
 			// merge wfRequestParamList and existingProfileDetail to add osid(s)
 			for (Map<String, Object> wfRequestParamObj : wfRequestParamList) {
-				String osid = wfRequestParamObj.get(Constants.OSID) == null ? "" : wfRequestParamObj.get(Constants.OSID).toString();
-				Map<String, Object> updatedProfileElement = new HashMap<>();
-				Object updatedProfileElementObj = existingProfileDetail.get(wfRequestParamObj.get(Constants.FIELD_KEY));
-				if (updatedProfileElementObj instanceof ArrayList) {
-					List<Map<String, Object>> existingProfileElementList = mapper.convertValue(updatedProfileElementObj, ArrayList.class);
-					for (Map<String, Object> existingProfileElement : existingProfileElementList) {
-						if (existingProfileElement.get(Constants.OSID) != null
-								&& existingProfileElement.get(Constants.OSID).toString().equalsIgnoreCase(osid))
-							updatedProfileElement.putAll(existingProfileElement);
-					}
-				} else if (updatedProfileElementObj instanceof HashMap) {
-					Map<String, Object> existingProfileElementList = mapper.convertValue(updatedProfileElementObj, Map.class);
-					updatedProfileElement.putAll(existingProfileElementList);
-				} else if (updatedProfileElementObj instanceof Boolean) {
-					Map<String,Object> toValueMap = (Map<String, Object>) wfRequestParamObj.get(Constants.TO_VALUE);
-					existingProfileDetail.put((String) wfRequestParamObj.get(Constants.FIELD_KEY), (Boolean) toValueMap.get(Constants.VERIFIED_KARMAYOGI));
-				} else if (null == updatedProfileElementObj) {
-					if (Constants.VERIFIED_KARMAYOGI.equalsIgnoreCase((String) wfRequestParamObj.get(Constants.FIELD_KEY))) {
-						Map<String,Object> toValueMap = (Map<String, Object>) wfRequestParamObj.get(Constants.TO_VALUE);
-						existingProfileDetail.put((String) wfRequestParamObj.get(Constants.FIELD_KEY), (Boolean) toValueMap.get(Constants.VERIFIED_KARMAYOGI));
-					} else if (Constants.PROFESSIONAL_DETAILS.equalsIgnoreCase((String) wfRequestParamObj.get(Constants.FIELD_KEY))) {
-						List<Map<String, Object>> detailsList = new ArrayList<>();
-						Map<String, Object> detailsMap = new HashMap<>();
-						detailsMap = (Map<String, Object>) wfRequestParamObj.get(Constants.TO_VALUE);
-						detailsList.add(detailsMap);
-						existingProfileDetail.put((String) wfRequestParamObj.get(Constants.FIELD_KEY), detailsList);
-					} else {
-						logger.error("profile element to be updated is neither arraylist nor hashmap");
-						return null;
-					}
+				if (!mergeWfRequestParamIntoProfile(wfRequestParamObj, existingProfileDetail)) {
+					return null;
 				}
-				Map<String, Object> objectMap = (Map<String, Object>) wfRequestParamObj.get(Constants.TO_VALUE);
-				for (Map.Entry entry : objectMap.entrySet())
-					updatedProfileElement.put((String) entry.getKey(), entry.getValue());
-				mergeLeaf(existingProfileDetail, updatedProfileElement, wfRequestParamObj.get("fieldKey").toString(), osid);
 			}
 		} catch (Exception e) {
-			logger.error("Merge profile exception::{}", e);
+			logger.error("Merge profile exception:: {}", e.getMessage(), e);
 		}
+		updateProfileVerificationStatus(existingProfileDetail);
+		return existingProfileDetail;
+	}
+
+	private boolean mergeWfRequestParamIntoProfile(Map<String, Object> wfRequestParamObj, Map<String, Object> existingProfileDetail) {
+		String osid = wfRequestParamObj.get(Constants.OSID) == null ? "" : wfRequestParamObj.get(Constants.OSID).toString();
+		Map<String, Object> updatedProfileElement = new HashMap<>();
+		Object updatedProfileElementObj = existingProfileDetail.get(wfRequestParamObj.get(Constants.FIELD_KEY));
+		if (updatedProfileElementObj instanceof ArrayList) {
+			mergeArrayListProfileElement(updatedProfileElementObj, osid, updatedProfileElement);
+		} else if (updatedProfileElementObj instanceof HashMap) {
+			Map<String, Object> existingProfileElementList = mapper.convertValue(updatedProfileElementObj, Map.class);
+			updatedProfileElement.putAll(existingProfileElementList);
+		} else if (updatedProfileElementObj instanceof Boolean) {
+			setVerifiedKarmayogiValue(wfRequestParamObj, existingProfileDetail);
+		} else if (null == updatedProfileElementObj && !handleNullProfileElement(wfRequestParamObj, existingProfileDetail)) {
+			return false;
+		}
+		Map<String, Object> objectMap = (Map<String, Object>) wfRequestParamObj.get(Constants.TO_VALUE);
+		for (Map.Entry<String, Object> entry : objectMap.entrySet())
+			updatedProfileElement.put(entry.getKey(), entry.getValue());
+		mergeLeaf(existingProfileDetail, updatedProfileElement, wfRequestParamObj.get("fieldKey").toString());
+		return true;
+	}
+
+	private void mergeArrayListProfileElement(Object updatedProfileElementObj, String osid, Map<String, Object> updatedProfileElement) {
+		List<Map<String, Object>> existingProfileElementList = mapper.convertValue(updatedProfileElementObj, ArrayList.class);
+		for (Map<String, Object> existingProfileElement : existingProfileElementList) {
+			if (existingProfileElement.get(Constants.OSID) != null
+					&& existingProfileElement.get(Constants.OSID).toString().equalsIgnoreCase(osid))
+				updatedProfileElement.putAll(existingProfileElement);
+		}
+	}
+
+	private void setVerifiedKarmayogiValue(Map<String, Object> wfRequestParamObj, Map<String, Object> existingProfileDetail) {
+		Map<String,Object> toValueMap = (Map<String, Object>) wfRequestParamObj.get(Constants.TO_VALUE);
+		existingProfileDetail.put((String) wfRequestParamObj.get(Constants.FIELD_KEY), (Boolean) toValueMap.get(Constants.VERIFIED_KARMAYOGI));
+	}
+
+	private boolean handleNullProfileElement(Map<String, Object> wfRequestParamObj, Map<String, Object> existingProfileDetail) {
+		if (Constants.VERIFIED_KARMAYOGI.equalsIgnoreCase((String) wfRequestParamObj.get(Constants.FIELD_KEY))) {
+			setVerifiedKarmayogiValue(wfRequestParamObj, existingProfileDetail);
+		} else if (Constants.PROFESSIONAL_DETAILS.equalsIgnoreCase((String) wfRequestParamObj.get(Constants.FIELD_KEY))) {
+			List<Map<String, Object>> detailsList = new ArrayList<>();
+			Map<String, Object> detailsMap = (Map<String, Object>) wfRequestParamObj.get(Constants.TO_VALUE);
+			detailsList.add(detailsMap);
+			existingProfileDetail.put((String) wfRequestParamObj.get(Constants.FIELD_KEY), detailsList);
+		} else {
+			logger.error("profile element to be updated is neither arraylist nor hashmap");
+			return false;
+		}
+		return true;
+	}
+
+	private void updateProfileVerificationStatus(Map<String, Object> existingProfileDetail) {
 		List<Map<String, Object>> professionDetailsInfoList = (List<Map<String, Object>>)existingProfileDetail.get(Constants.PROFESSIONAL_DETAILS);
 		if(CollectionUtils.isNotEmpty(professionDetailsInfoList)) {
 			Map<String, Object> professionalDetailMap = professionDetailsInfoList.get(0);
@@ -266,37 +272,45 @@ public class UserProfileWfServiceImpl implements UserProfileWfService {
 			}
 			additionalProperties.put(Constants.PROFILE_STATUS_UPDATED_MSG_VIEWED, false);
 		}
-
-		return existingProfileDetail;
 	}
 
-	public static void mergeLeaf(Map<String, Object> mapLeft, Map<String, Object> mapRight, String leafKey, String id) {
+	public static void mergeLeaf(Map<String, Object> mapLeft, Map<String, Object> mapRight, String leafKey) {
 		if (mapLeft.containsKey(leafKey)) {
-			for (String key : mapLeft.keySet()) {
-				if (key.equalsIgnoreCase(leafKey) && mapLeft.get(key) instanceof ArrayList) {
-					Set<String> childRequest = mapRight.keySet();
-					for (String keys : childRequest) {
-						List<Map<String, Object>> childExisting = (List<Map<String, Object>>) mapLeft.get(key);
-						Map<String, Object> childExistingIndex = (Map<String, Object>) childExisting.get(0);
-						childExistingIndex.put(keys, mapRight.get(keys));
-					}
-				}
-				if (key.equalsIgnoreCase(leafKey) && (mapLeft.get(key) instanceof HashMap)) {
-					mapLeft.put(key, mapRight);
-				}
+			mergeIntoExistingLeaf(mapLeft, mapRight, leafKey);
+		} else if (leafKey.equals(Constants.PROFESSIONAL_DETAILS)) {
+			createProfessionalDetailsLeaf(mapLeft, mapRight);
+		}
+	}
+
+	private static void mergeIntoExistingLeaf(Map<String, Object> mapLeft, Map<String, Object> mapRight, String leafKey) {
+		for (Map.Entry<String, Object> entry : mapLeft.entrySet()) {
+			if (!entry.getKey().equalsIgnoreCase(leafKey)) {
+				continue;
 			}
-		} else {
-			if (leafKey.equals(Constants.PROFESSIONAL_DETAILS)) {
-				List<Map<String, Object>> professionalData = new ArrayList<>();
-				Map<String, Object> professionalDataChild = new HashMap<>();
-				Set<String> childRequest = mapRight.keySet();
-				for (String keys : childRequest) {
-					professionalDataChild.put(keys, mapRight.get(keys));
-				}
-				professionalData.add(professionalDataChild);
-				mapLeft.put(Constants.PROFESSIONAL_DETAILS, professionalData);
+			if (entry.getValue() instanceof ArrayList) {
+				mergeIntoArrayListLeaf(mapRight, entry);
+			} else if (entry.getValue() instanceof HashMap) {
+				entry.setValue(mapRight);
 			}
 		}
+	}
+
+	private static void mergeIntoArrayListLeaf(Map<String, Object> mapRight, Map.Entry<String, Object> entry) {
+		List<Map<String, Object>> childExisting = (List<Map<String, Object>>) entry.getValue();
+		Map<String, Object> childExistingIndex = childExisting.get(0);
+		for (Map.Entry<String, Object> rightEntry : mapRight.entrySet()) {
+			childExistingIndex.put(rightEntry.getKey(), rightEntry.getValue());
+		}
+	}
+
+	private static void createProfessionalDetailsLeaf(Map<String, Object> mapLeft, Map<String, Object> mapRight) {
+		List<Map<String, Object>> professionalData = new ArrayList<>();
+		Map<String, Object> professionalDataChild = new HashMap<>();
+		for (Map.Entry<String, Object> entry : mapRight.entrySet()) {
+			professionalDataChild.put(entry.getKey(), entry.getValue());
+		}
+		professionalData.add(professionalDataChild);
+		mapLeft.put(Constants.PROFESSIONAL_DETAILS, professionalData);
 	}
 
 	/**
@@ -308,7 +322,7 @@ public class UserProfileWfServiceImpl implements UserProfileWfService {
 	public List<Map<String, Object>> enrichUserData(Map<String, List<WfStatusEntity>> wfInfos, String rootOrg) {
 		List<Map<String, Object>> wfDetails = new ArrayList<>();
 		HashMap<String, Object> responseMap;
-		HashMap<String, Object> userResult = null;
+		Map<String, Object> userResult = new HashMap<>();
 		Set<String> userIds = wfInfos.keySet();
 		if (!CollectionUtils.isEmpty(userIds)) {
 			List<String> sources = new ArrayList<>(Constants.USER_DEFAULT_FIELDS);
@@ -326,55 +340,60 @@ public class UserProfileWfServiceImpl implements UserProfileWfService {
 		return wfDetails;
 	}
 
-	public HashMap<String, Object> getUsersResult(Set<String> userIds) {
+	public Map<String, Object> getUsersResult(Set<String> userIds) {
 		HashMap<String, Object> userResult = new HashMap<>();
 		Map<String, Object> request = getSearchObject(userIds);
-		HashMap<String, String> headersValue = new HashMap<>();
-		headersValue.put("Content-Type", "application/json");
 		try {
 			StringBuilder builder = new StringBuilder(configuration.getLmsServiceHost());
 			builder.append(configuration.getLmsUserSearchEndPoint());
 			Map<String, Object> searchProfileApiResp = (Map<String, Object>) requestServiceImpl
 					.fetchResultUsingPost(builder, request, Map.class, getHeaders());
-			if (searchProfileApiResp != null
-					&& "OK".equalsIgnoreCase((String) searchProfileApiResp.get(Constants.RESPONSE_CODE))) {
-				Map<String, Object> map = (Map<String, Object>) searchProfileApiResp.get(Constants.RESULT);
-				Map<String, Object> response = (Map<String, Object>) map.get(Constants.RESPONSE);
-				List<Map<String, Object>> contents = (List<Map<String, Object>>) response.get(Constants.CONTENT);
-				if (!CollectionUtils.isEmpty(contents)) {
-					for (Map<String, Object> content : contents) {
-						HashMap<String, Object> profileDetails = (HashMap<String, Object>) content
-								.get(Constants.PROFILE_DETAILS);
-						HashMap<String, Object> employmentDetails = (HashMap<String, Object>) profileDetails
-								.get(Constants.EMPLOYMENT_DETAILS);
-						if (MapUtils.isNotEmpty(profileDetails)) {
-							HashMap<String, Object> personalDetails = (HashMap<String, Object>) profileDetails
-									.get(Constants.PERSONAL_DETAILS);
-							Map<String, Object> record = new HashMap<>();
-							if (MapUtils.isNotEmpty(personalDetails)) {
-								record.put(Constants.UUID, content.get(Constants.USER_ID));
-								record.put(Constants.FIRST_NAME, personalDetails.get(Constants.FIRSTNAME));
-								record.put(Constants.EMAIL, personalDetails.get(Constants.PRIMARY_EMAIL));
-								record.put(Constants.ROOT_ORG_ID,content.get(Constants.ROOT_ORG_ID));
-								record.put(Constants.MOBILE, personalDetails.get(Constants.MOBILE));
-							}
-							if (MapUtils.isNotEmpty(employmentDetails) && StringUtils.isNotBlank((String) employmentDetails.get(Constants.DEPARTMENT_NAME))) {
-								record.put(Constants.DEPARTMENT_NAME, employmentDetails.get(Constants.DEPARTMENT_NAME));
-							}
-							Map<String, Object> additionalProperties = (Map<String, Object>) profileDetails.get(Constants.ADDITIONAL_PROPERTIES);
-							if (MapUtils.isNotEmpty(additionalProperties)) {
-								record.put(Constants.TAG, additionalProperties.get(Constants.TAG));
-							}
-							userResult.put((String) content.get(Constants.USER_ID), record);
-						}
-					}
-				}
+			for (Map<String, Object> content : extractUserSearchContents(searchProfileApiResp)) {
+				populateUserRecord(content, userResult);
 			}
 		} catch (Exception e) {
-			logger.error("Exception while fetching user setails : ",e);
-			throw new ApplicationException("Hub Service ERROR: ", e);
+			throw new ApplicationException("Hub Service ERROR: " + e.getMessage(), e);
 		}
 		return userResult;
+	}
+
+	private List<Map<String, Object>> extractUserSearchContents(Map<String, Object> searchProfileApiResp) {
+		if (searchProfileApiResp == null
+				|| !"OK".equalsIgnoreCase((String) searchProfileApiResp.get(Constants.RESPONSE_CODE))) {
+			return Collections.emptyList();
+		}
+		Map<String, Object> map = (Map<String, Object>) searchProfileApiResp.get(Constants.RESULT);
+		Map<String, Object> response = (Map<String, Object>) map.get(Constants.RESPONSE);
+		List<Map<String, Object>> contents = (List<Map<String, Object>>) response.get(Constants.CONTENT);
+		return CollectionUtils.isEmpty(contents) ? Collections.emptyList() : contents;
+	}
+
+	private void populateUserRecord(Map<String, Object> content, HashMap<String, Object> userResult) {
+		HashMap<String, Object> profileDetails = (HashMap<String, Object>) content
+				.get(Constants.PROFILE_DETAILS);
+		HashMap<String, Object> employmentDetails = (HashMap<String, Object>) profileDetails
+				.get(Constants.EMPLOYMENT_DETAILS);
+		if (!MapUtils.isNotEmpty(profileDetails)) {
+			return;
+		}
+		HashMap<String, Object> personalDetails = (HashMap<String, Object>) profileDetails
+				.get(Constants.PERSONAL_DETAILS);
+		Map<String, Object> userRecord = new HashMap<>();
+		if (MapUtils.isNotEmpty(personalDetails)) {
+			userRecord.put(Constants.UUID, content.get(Constants.USER_ID));
+			userRecord.put(Constants.FIRST_NAME, personalDetails.get(Constants.FIRSTNAME));
+			userRecord.put(Constants.EMAIL, personalDetails.get(Constants.PRIMARY_EMAIL));
+			userRecord.put(Constants.ROOT_ORG_ID,content.get(Constants.ROOT_ORG_ID));
+			userRecord.put(Constants.MOBILE, personalDetails.get(Constants.MOBILE));
+		}
+		if (MapUtils.isNotEmpty(employmentDetails) && StringUtils.isNotBlank((String) employmentDetails.get(Constants.DEPARTMENT_NAME))) {
+			userRecord.put(Constants.DEPARTMENT_NAME, employmentDetails.get(Constants.DEPARTMENT_NAME));
+		}
+		Map<String, Object> additionalProperties = (Map<String, Object>) profileDetails.get(Constants.ADDITIONAL_PROPERTIES);
+		if (MapUtils.isNotEmpty(additionalProperties)) {
+			userRecord.put(Constants.TAG, additionalProperties.get(Constants.TAG));
+		}
+		userResult.put((String) content.get(Constants.USER_ID), userRecord);
 	}
 
 	private Object userProfileRead(String userId) {
@@ -385,8 +404,7 @@ public class UserProfileWfServiceImpl implements UserProfileWfService {
 		if (null == response){
 			return null;
 		}
-		Map<String, Object> readResponse = mapper.convertValue(response, Map.class);
-		return readResponse;
+		return mapper.convertValue(response, Map.class);
 	}
 
 	private Object migrateUser(WfRequest wfRequest) {
@@ -399,25 +417,17 @@ public class UserProfileWfServiceImpl implements UserProfileWfService {
 		migrateRequestWrapper.put(Constants.SOFT_DELETE_OLD_GROUP, true);
 		migrateRequestWrapper.put(Constants.NOTIFY_MIGRATION, false);
 		migrateRequestObject.put(Constants.REQUEST, migrateRequestWrapper);
-		Map<String, Object> migrateUserApiResp = requestServiceImpl
+		return requestServiceImpl
 				.fetchResultUsingPatch(configuration.getLmsServiceHost() + configuration.getUserProfileMigrateEndPoint(), migrateRequestObject, getHeaders());
-		return migrateUserApiResp;
 	}
 
 	private String migrationUpdate(WfRequest wfRequest) {
 
 		String updatedDeptName = null;
-		String existingDeptName = null;
 		List<HashMap<String, Object>> updatedFieldValues = wfRequest.getUpdateFieldValues();
 		HashMap<String, Object> updatedFieldValueElement = updatedFieldValues.get(0);
 		HashMap<String, Object> toValueList = (HashMap<String, Object>) updatedFieldValueElement.get(Constants.TO_VALUE);
-		HashMap<String, Object> fromValueList = (HashMap<String, Object>) updatedFieldValueElement.get(Constants.FROM_VALUE);
 		String fieldKeyValue = (String) updatedFieldValueElement.get(Constants.FIELD_KEY);
-		for (String key : fromValueList.keySet()) {
-			if (Constants.NAME.equals(key)) {
-				existingDeptName = (String) fromValueList.get(Constants.NAME);
-			}
-		}
 		for (String key : toValueList.keySet()) {
 			if (Constants.NAME.equals(key)) {
 				updatedDeptName = (String) toValueList.get(Constants.NAME);
@@ -427,7 +437,7 @@ public class UserProfileWfServiceImpl implements UserProfileWfService {
 			wfRequest.setDeptName(updatedDeptName);
 			Map<String, Object> response = (Map<String, Object>) migrateUser(wfRequest);
 			if (null != response && !Constants.OK.equals(response.get(Constants.RESPONSE_CODE))) {
-				logger.error("Migrate user failed" + ((Map<String, Object>) response.get(Constants.PARAMS)).get(Constants.ERROR_MESSAGE));
+				logger.error("Migrate user failed: {}", ((Map<String, Object>) response.get(Constants.PARAMS)).get(Constants.ERROR_MESSAGE));
 				failedCase(wfRequest);
 				return null;
 			} else {
@@ -445,7 +455,7 @@ public class UserProfileWfServiceImpl implements UserProfileWfService {
 	public boolean assignRole(String sbOrgId, String userId, String userToken) {
 		boolean retValue = false;
 		Map<String, Object> request = new HashMap<>();
-		Map<String, Object> requestBody = new HashMap<String, Object>();
+		Map<String, Object> requestBody = new HashMap<>();
 		requestBody.put(Constants.ORGANIZATION_ID, sbOrgId);
 		requestBody.put(Constants.USER_ID, userId);
 		requestBody.put(Constants.ROLES, Arrays.asList(Constants.PUBLIC));
@@ -454,7 +464,7 @@ public class UserProfileWfServiceImpl implements UserProfileWfService {
 		builder.append(configuration.getLmsAssignRoleEndPoint());
 		Map<String, Object> readData = (Map<String, Object>) requestServiceImpl
 				.fetchResultUsingPost(builder, request, Map.class, getHeadersWithXAuth(userToken));
-		if (Constants.OK.equalsIgnoreCase((String) readData.get(Constants.RESPONSE_CODE))) {
+		if (readData != null && Constants.OK.equalsIgnoreCase((String) readData.get(Constants.RESPONSE_CODE))) {
 			retValue = true;
 		}
 		return retValue;
@@ -474,41 +484,58 @@ public class UserProfileWfServiceImpl implements UserProfileWfService {
 	private Map<String, Object> getUpdateRequest(WfRequest wfRequest, Map<String, Object> updateRequest) {
 		Map<String, Object> requestObject = new HashMap<>();
 		Map<String, Object> requestWrapper = new HashMap<>();
-		List<HashMap<String, Object>> valuesToBeUpdate = wfRequest.getUpdateFieldValues();
-		for (Map<String, Object> valueToUpdate : valuesToBeUpdate) {
-			if(valueToUpdate.containsKey(Constants.TO_VALUE)) {
-				Map<String, Object> toValue = (Map<String, Object>) valueToUpdate.get(Constants.TO_VALUE);
-				String keyToUpdate = toValue.keySet().stream().findFirst().get();
-				if (Constants.FIRSTNAME.equalsIgnoreCase(keyToUpdate)) {
-					requestWrapper.put(Constants.FIRST_NAME_CAMEL_CASE, toValue.get(keyToUpdate));
-				}
-				if (Constants.MOBILE.equalsIgnoreCase(keyToUpdate)) {
-					requestWrapper.put(Constants.PHONE, String.valueOf(toValue.get(keyToUpdate)));
-				}
-			}
-		}
-        Map<String, Object> orgDetails = fetchOrgDetails(wfRequest.getDeptName());
-        if (MapUtils.isNotEmpty(orgDetails)) {
-            Object organisationTypeObj = orgDetails.get(Constants.ORGANISATION_TYPE);
-            if (org.apache.commons.lang3.ObjectUtils.isNotEmpty(organisationTypeObj)) {
-                String organisationType = organisationTypeObj.toString();
-                if (stateOrMinistry.contains(organisationType)) {
-                    updateRequest.put(Constants.MINISTRYORSTATEID, String.valueOf(orgDetails.get(Constants.ROOT_ORG_ID)));
-                    updateRequest.put(Constants.MINISTRYORSTATEORGNAME, String.valueOf(orgDetails.get(Constants.ORG_NAME)));
-                } else if (Constants.SPV_ORGTYPEVALUE.equalsIgnoreCase(organisationType)) {
-                    logger.warn("Organisation type is SPV, hence not updating ministry or state details");
-                } else {
-                    updateRequest.put(Constants.MINISTRYORSTATEID, String.valueOf(orgDetails.get(Constants.MINISTRYORSTATEID)));
-                    updateRequest.put(Constants.MINISTRYORSTATEORGNAME, String.valueOf(orgDetails.get(Constants.MINISTRYORSTATENAME)));
-                }
-            }
-        } else {
-            logger.warn("Organisation details not found for deptName: {}",wfRequest.getDeptName());
-        }
+		applyNameAndPhoneUpdates(wfRequest.getUpdateFieldValues(), requestWrapper);
+		applyMinistryOrStateDetails(wfRequest, updateRequest);
 		requestWrapper.put(Constants.USER_ID, wfRequest.getApplicationId());
 		requestWrapper.put(Constants.PROFILE_DETAILS, updateRequest);
 		requestObject.put(Constants.REQUEST, requestWrapper);
 		return requestObject;
+	}
+
+	private void applyNameAndPhoneUpdates(List<HashMap<String, Object>> valuesToBeUpdate, Map<String, Object> requestWrapper) {
+		for (Map<String, Object> valueToUpdate : valuesToBeUpdate) {
+			applyNameOrPhoneUpdate(valueToUpdate, requestWrapper);
+		}
+	}
+
+	private void applyNameOrPhoneUpdate(Map<String, Object> valueToUpdate, Map<String, Object> requestWrapper) {
+		if (!valueToUpdate.containsKey(Constants.TO_VALUE)) {
+			return;
+		}
+		Map<String, Object> toValue = (Map<String, Object>) valueToUpdate.get(Constants.TO_VALUE);
+		Optional<String> firstKey = toValue.keySet().stream().findFirst();
+		if (!firstKey.isPresent()) {
+			return;
+		}
+		String keyToUpdate = firstKey.get();
+		if (Constants.FIRSTNAME.equalsIgnoreCase(keyToUpdate)) {
+			requestWrapper.put(Constants.FIRST_NAME_CAMEL_CASE, toValue.get(keyToUpdate));
+		}
+		if (Constants.MOBILE.equalsIgnoreCase(keyToUpdate)) {
+			requestWrapper.put(Constants.PHONE, String.valueOf(toValue.get(keyToUpdate)));
+		}
+	}
+
+	private void applyMinistryOrStateDetails(WfRequest wfRequest, Map<String, Object> updateRequest) {
+		Map<String, Object> orgDetails = fetchOrgDetails(wfRequest.getDeptName());
+		if (!MapUtils.isNotEmpty(orgDetails)) {
+			logger.warn("Organisation details not found for deptName: {}",wfRequest.getDeptName());
+			return;
+		}
+		Object organisationTypeObj = orgDetails.get(Constants.ORGANISATION_TYPE);
+		if (!org.apache.commons.lang3.ObjectUtils.isNotEmpty(organisationTypeObj)) {
+			return;
+		}
+		String organisationType = organisationTypeObj.toString();
+		if (stateOrMinistry.contains(organisationType)) {
+			updateRequest.put(Constants.MINISTRYORSTATEID, String.valueOf(orgDetails.get(Constants.ROOT_ORG_ID)));
+			updateRequest.put(Constants.MINISTRYORSTATEORGNAME, String.valueOf(orgDetails.get(Constants.ORG_NAME)));
+		} else if (Constants.SPV_ORGTYPEVALUE.equalsIgnoreCase(organisationType)) {
+			logger.warn("Organisation type is SPV, hence not updating ministry or state details");
+		} else {
+			updateRequest.put(Constants.MINISTRYORSTATEID, String.valueOf(orgDetails.get(Constants.MINISTRYORSTATEID)));
+			updateRequest.put(Constants.MINISTRYORSTATEORGNAME, String.valueOf(orgDetails.get(Constants.MINISTRYORSTATENAME)));
+		}
 	}
 
 	private HashMap<String, String> getHeaders() {
@@ -539,6 +566,22 @@ public class UserProfileWfServiceImpl implements UserProfileWfService {
 
 	public List<String> getMdoAdminAndPCDetails(String rootOrgId, List<String> roles) {
 		List<String> mdoResults = new ArrayList<>();
+		Map<String, Object> requestObject = buildMdoAdminSearchRequest(rootOrgId, roles);
+		try {
+			StringBuilder builder = new StringBuilder(configuration.getLmsServiceHost());
+			builder.append(configuration.getLmsUserSearchEndPoint());
+			Map<String, Object> mdoAdminSearchResult = (Map<String, Object>) requestServiceImpl
+					.fetchResultUsingPost(builder, requestObject, Map.class, getHeaders());
+			for (Map<String, Object> content : extractUserSearchContents(mdoAdminSearchResult)) {
+				addPrimaryEmailIfPresent(content, mdoResults);
+			}
+		} catch (Exception e) {
+			throw new ApplicationException("Hub Service ERROR: " + e.getMessage(), e);
+		}
+		return mdoResults;
+	}
+
+	private Map<String, Object> buildMdoAdminSearchRequest(String rootOrgId, List<String> roles) {
 		Map<String, Object> requestObject = new HashMap<>();
 		Map<String, Object> request = new HashMap<>();
 		Map<String, Object> filters = new HashMap<>();
@@ -549,37 +592,19 @@ public class UserProfileWfServiceImpl implements UserProfileWfService {
 		request.put("filters", filters);
 		request.put(Constants.FIELDS, configuration.getMdoAdminSearchFields());
 		requestObject.put("request", request);
-		HashMap<String, String> headersValue = new HashMap<>();
-		headersValue.put("Content-Type", "application/json");
-		try {
-			StringBuilder builder = new StringBuilder(configuration.getLmsServiceHost());
-			builder.append(configuration.getLmsUserSearchEndPoint());
-			Map<String, Object> mdoAdminSearchResult = (Map<String, Object>) requestServiceImpl
-					.fetchResultUsingPost(builder, requestObject, Map.class, getHeaders());
-			if (mdoAdminSearchResult != null
-					&& "OK".equalsIgnoreCase((String) mdoAdminSearchResult.get(Constants.RESPONSE_CODE))) {
-				Map<String, Object> map = (Map<String, Object>) mdoAdminSearchResult.get(Constants.RESULT);
-				Map<String, Object> response = (Map<String, Object>) map.get(Constants.RESPONSE);
-				List<Map<String, Object>> contents = (List<Map<String, Object>>) response.get(Constants.CONTENT);
-				if (!CollectionUtils.isEmpty(contents)) {
-					for (Map<String, Object> content : contents) {
-						HashMap<String, Object> profileDetails = (HashMap<String, Object>) content
-								.get(Constants.PROFILE_DETAILS);
-						if (MapUtils.isNotEmpty(profileDetails)) {
-							HashMap<String, Object> personalDetails = (HashMap<String, Object>) profileDetails
-									.get(Constants.PERSONAL_DETAILS);
-							if (MapUtils.isNotEmpty(personalDetails)) {
-								mdoResults.add((String) personalDetails.get(Constants.PRIMARY_EMAIL));
-							}
-						}
-					}
-				}
-			}
-		} catch (Exception e) {
-			logger.error("Exception while fetching user setails : ",e);
-			throw new ApplicationException("Hub Service ERROR: ", e);
+		return requestObject;
+	}
+
+	private void addPrimaryEmailIfPresent(Map<String, Object> content, List<String> mdoResults) {
+		HashMap<String, Object> profileDetails = (HashMap<String, Object>) content.get(Constants.PROFILE_DETAILS);
+		if (!MapUtils.isNotEmpty(profileDetails)) {
+			return;
 		}
-		return mdoResults;
+		HashMap<String, Object> personalDetails = (HashMap<String, Object>) profileDetails
+				.get(Constants.PERSONAL_DETAILS);
+		if (MapUtils.isNotEmpty(personalDetails)) {
+			mdoResults.add((String) personalDetails.get(Constants.PRIMARY_EMAIL));
+		}
 	}
 
 	public boolean validateJsonAgainstSchema(Map<String, Object> existingProfileDetails) {
@@ -591,10 +616,10 @@ public class UserProfileWfServiceImpl implements UserProfileWfService {
 			Schema schema = SchemaLoader.load(rawSchema);
 			schema.validate(data);
 		} catch (JSONException e) {
-			throw new RuntimeException("Can't parse json schema: " + e.getMessage(), e);
+			throw new ApplicationException("Can't parse json schema: " + e.getMessage(), e);
 		} catch (ValidationException ex) {
-			StringBuffer result = new StringBuffer("Validation against Json schema failed: \n");
-			ex.getAllMessages().stream().peek(e -> result.append("\n")).forEach(result::append);
+			StringBuilder result = new StringBuilder("Validation against Json schema failed: \n");
+			ex.getAllMessages().forEach(m -> result.append("\n").append(m));
 			logger.info(String.format("Exception : %s", result.toString()));
 			return false;
 		}
@@ -602,7 +627,6 @@ public class UserProfileWfServiceImpl implements UserProfileWfService {
 	}
 
 	public String getVerifiedProfileSchema() {
-		Map<String, String> header = new HashMap<>();
 		Object data = requestServiceImpl
 				.fetchResultUsingGet(new StringBuilder(configuration.getLmsServiceHost() + configuration.getVerifiedProfileFieldsPath()));
 		if (null == data) {
@@ -618,23 +642,15 @@ public class UserProfileWfServiceImpl implements UserProfileWfService {
 		this.updateProfile(wfRequest, null);
 	}
 
-	private Map<String, Object> deepCopyObject(Map<String, Object> oldObject) {
-		try {
-			ObjectMapper om = new ObjectMapper();
-			String objStr = om.writeValueAsString(oldObject);
-			return om.readValue(objStr, new TypeReference<Map<String, Object>>() {
-			});
-		}catch(Exception e) {
-			logger.error("Failed to create a copy for Object. Exception: " + e.getMessage(), e);
-		}
-		return null;
-	}
-
 	public void updateUserProfileV2(List<WfRequest> wfRequests, String userId, String userToken) {
 		try {
 			Map<String, Object> readData = (Map<String, Object>) userProfileRead(userId);
 			if (readData != null && !Constants.OK.equals(readData.get(Constants.RESPONSE_CODE))) {
 				handleUserProfileReadFailure(wfRequests, readData);
+				return;
+			}
+			if (readData == null) {
+				logger.error("user not found: no response from profile service");
 				return;
 			}
 			Map<String, Object> existingUserResults = (Map<String, Object>) readData.get(Constants.RESULT);
@@ -682,7 +698,7 @@ public class UserProfileWfServiceImpl implements UserProfileWfService {
 			if (Constants.NAME.equals(key) && StringUtils.isNotEmpty((String) toValueList.get(Constants.NAME))) {
 				updateProfile(wfRequest, userToken);
 			} else {
-				Map<String, Object> updateRequest = updateRequestWithWF(wfRequest.getUserId(), wfRequest.getUpdateFieldValues(), profileDetails);
+				Map<String, Object> updateRequest = updateRequestWithWF(wfRequest.getUpdateFieldValues(), profileDetails);
 				updateRequired = true;
 				if (updateRequest == null) {
 					logger.error("User profile data type error for request: {}", wfRequest.getWfId());
@@ -706,7 +722,9 @@ public class UserProfileWfServiceImpl implements UserProfileWfService {
 					.fetchResultUsingPatch(configuration.getLmsServiceHost() + configuration.getUserProfileUpdateEndPoint(), profileUpdateRequestBody, getHeaders());
 
 			if (updateUserApiResp == null || !Constants.OK.equals(updateUserApiResp.get(Constants.RESPONSE_CODE))) {
-				Map<String, Object> params = (Map<String, Object>) updateUserApiResp.getOrDefault(Constants.PARAMS, Collections.emptyMap());
+				Map<String, Object> params = (updateUserApiResp != null)
+						? (Map<String, Object>) updateUserApiResp.getOrDefault(Constants.PARAMS, Collections.emptyMap())
+						: Collections.emptyMap();
 				String updateError = (String) params.getOrDefault(Constants.ERROR_MESSAGE, "Unknown error");
 				String errorMessage = "User update failed: " + updateError;
 				logger.error("User update failed: {}", updateError);
@@ -723,20 +741,6 @@ public class UserProfileWfServiceImpl implements UserProfileWfService {
 			}
 		} catch (Exception e) {
 			logger.error("Error updating user profile for userId: {}", userId, e);
-		}
-	}
-
-	private void handlePendingRequestUpdate(WfRequest wfRequest, String updatedDeptName) {
-		try {
-			Map<String, Object> request = new HashMap<>();
-			Map<String, Object> requestBody = new HashMap<>();
-			requestBody.put(Constants.USER_ID, wfRequest.getApplicationId());
-			requestBody.put(Constants.DEPARTMENT_NAME, updatedDeptName);
-			request.put(Constants.REQUEST, requestBody);
-
-			workflowService.updatePendingRequestsToNewMDO(request);
-		} catch (Exception e) {
-			logger.error("Error updating pending requests for wfRequest: {}", wfRequest.getApplicationId(), e);
 		}
 	}
 
@@ -775,35 +779,46 @@ public class UserProfileWfServiceImpl implements UserProfileWfService {
 
     private Map<String, Object> fetchOrgDetails(String deptName) {
         logger.debug("Fetching Org details for deptName: {}", deptName);
-        if (StringUtils.isNotEmpty(deptName)) {
-            Map<String, Object> reqMap = new HashMap<>();
-            reqMap.put(Constants.FILTERS, Collections.singletonMap(Constants.CHANNEL, deptName));
-            Map<String, Object> requestObj = new HashMap<>();
-            requestObj.put(Constants.REQUEST, reqMap);
-            HashMap<String, String> headersValue = new HashMap<>();
-            headersValue.put(Constants.CONTENT_TYPE, Constants.APPLICATION_JSON);
-            try {
-                StringBuilder builder = new StringBuilder(configuration.getLmsServiceHost());
-                builder.append(configuration.getLmsOrgSearchEndPoint());
-                Map<String, Object> orgDetails = (Map<String, Object>) requestServiceImpl
-                        .fetchResultUsingPost(builder, requestObj, Map.class, headersValue);
-                if (MapUtils.isNotEmpty(orgDetails) && Constants.OK.equalsIgnoreCase((String)orgDetails.get(Constants.RESPONSE_CODE))) {
-                    Map<String, Object> result = (Map<String, Object>) orgDetails.get(Constants.RESULT);
-                    if (MapUtils.isNotEmpty(result) && result.get(Constants.RESPONSE) instanceof Map) {
-                        Map<String, Object> response = (Map<String, Object>) result.get(Constants.RESPONSE);
-                        if (MapUtils.isNotEmpty(response) && response.get(Constants.CONTENT) instanceof List) {
-                            List<Map<String, Object>> contentList = (List<Map<String, Object>>) response.get(Constants.CONTENT);
-                            if (CollectionUtils.isNotEmpty(contentList)) {
-                                return contentList.get(0);
-                            }
-                        }
-                    }
-                }
-            } catch (Exception e) {
-                logger.error("There is a error occured while searching for the Org details : {}",e.getMessage());
-            }
+        if (StringUtils.isEmpty(deptName)) {
+            return Map.of();
+        }
+        Map<String, Object> requestObj = buildOrgDetailsRequest(deptName);
+        HashMap<String, String> headersValue = new HashMap<>();
+        headersValue.put(Constants.CONTENT_TYPE, Constants.APPLICATION_JSON);
+        try {
+            StringBuilder builder = new StringBuilder(configuration.getLmsServiceHost());
+            builder.append(configuration.getLmsOrgSearchEndPoint());
+            Map<String, Object> orgDetails = (Map<String, Object>) requestServiceImpl
+                    .fetchResultUsingPost(builder, requestObj, Map.class, headersValue);
+            return extractFirstOrgContent(orgDetails);
+        } catch (Exception e) {
+            logger.error("There is a error occured while searching for the Org details : {}",e.getMessage());
         }
         return Map.of();
+    }
+
+    private Map<String, Object> buildOrgDetailsRequest(String deptName) {
+        Map<String, Object> reqMap = new HashMap<>();
+        reqMap.put(Constants.FILTERS, Collections.singletonMap(Constants.CHANNEL, deptName));
+        Map<String, Object> requestObj = new HashMap<>();
+        requestObj.put(Constants.REQUEST, reqMap);
+        return requestObj;
+    }
+
+    private Map<String, Object> extractFirstOrgContent(Map<String, Object> orgDetails) {
+        if (!MapUtils.isNotEmpty(orgDetails) || !Constants.OK.equalsIgnoreCase((String) orgDetails.get(Constants.RESPONSE_CODE))) {
+            return Map.of();
+        }
+        Map<String, Object> result = (Map<String, Object>) orgDetails.get(Constants.RESULT);
+        if (!MapUtils.isNotEmpty(result) || !(result.get(Constants.RESPONSE) instanceof Map)) {
+            return Map.of();
+        }
+        Map<String, Object> response = (Map<String, Object>) result.get(Constants.RESPONSE);
+        if (!MapUtils.isNotEmpty(response) || !(response.get(Constants.CONTENT) instanceof List)) {
+            return Map.of();
+        }
+        List<Map<String, Object>> contentList = (List<Map<String, Object>>) response.get(Constants.CONTENT);
+        return CollectionUtils.isNotEmpty(contentList) ? contentList.get(0) : Map.of();
     }
 
 	/**

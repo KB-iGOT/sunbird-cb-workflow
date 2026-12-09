@@ -30,6 +30,9 @@ public class WFLogger {
 	}
 
 	public void error(Exception exception) {
+		if (!logger.isErrorEnabled()) {
+			return;
+		}
 		ObjectMapper ow = new ObjectMapper();
 		// log the exception
 		try {
@@ -40,11 +43,14 @@ public class WFLogger {
 			logger.log(Level.ERROR, ow.writeValueAsString(message));
 		} catch (Exception e) {
 			logger.log(Level.ERROR,
-					"{\"event\":\"" + exception.getClass() + "\", \"message\":\"" + exception.getMessage() + "\"}");
+					"{\"event\":\"{}\", \"message\":\"{}\"}", exception.getClass(), exception.getMessage());
 		}
 	}
 
 	public void fatal(Exception exception) {
+		if (!logger.isFatalEnabled()) {
+			return;
+		}
 		ObjectMapper ow = new ObjectMapper();
 		// log the exception
 		try {
@@ -55,7 +61,7 @@ public class WFLogger {
 			logger.log(Level.FATAL, ow.writeValueAsString(message));
 		} catch (Exception e) {
 			logger.log(Level.FATAL,
-					"{\"event\":\"" + exception.getClass() + "\", \"message\":\"" + exception.getMessage() + "\"}");
+					"{\"event\":\"{}\", \"message\":\"{}\"}", exception.getClass(), exception.getMessage());
 		}
 	}
 

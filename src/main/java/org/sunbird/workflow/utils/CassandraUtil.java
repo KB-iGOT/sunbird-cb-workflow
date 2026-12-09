@@ -13,6 +13,9 @@ import java.util.stream.StreamSupport;
  */
 public final class CassandraUtil {
 
+    private CassandraUtil() {
+    }
+
     private static CassandraPropertyReader propertiesCache = CassandraPropertyReader.getInstance();
 
     /**
@@ -73,9 +76,7 @@ public final class CassandraUtil {
                     columnsMapping
                             .entrySet()
                             .stream()
-                            .forEach(entry -> {
-                                rowMap.put(entry.getKey(), row.getObject(entry.getValue()));
-                            });
+                            .forEach(entry -> rowMap.put(entry.getKey(), row.getObject(entry.getValue())));
 
                     responseList.put((String) rowMap.get(key), rowMap);
                 });

@@ -5,9 +5,9 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 
+import lombok.RequiredArgsConstructor;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
@@ -19,32 +19,36 @@ import org.springframework.web.client.RestTemplate;
 import org.sunbird.workflow.config.Configuration;
 import org.sunbird.workflow.config.Constants;
 
+import java.io.IOException;
 import java.util.HashMap;
 import java.util.Map;
 
 @Service
+@RequiredArgsConstructor
 public class RequestServiceImpl {
 
 	Logger log = LogManager.getLogger(RequestServiceImpl.class);
 
-	@Autowired
-	private ObjectMapper mapper;
+	private static final String FETCH_RESULT_LOG_PREFIX = ".fetchResult:";
+	private static final String URI_LOG_PREFIX = "URI: ";
+	private static final String REQUEST_LOG_PREFIX = "Request: ";
+	private static final String EXTERNAL_SERVICE_EXCEPTION_LOG = "External Service threw an Exception: ";
+	private static final String GENERIC_EXTERNAL_SERVICE_EXCEPTION_LOG = "Exception occured while calling the exteranl service: ";
 
-	@Autowired
-	private RestTemplate restTemplate;
-
-	@Autowired
-	private Configuration configuration;
+	private final ObjectMapper mapper;
+	private final RestTemplate restTemplate;
+	private final Configuration configuration;
 
 	public Object fetchResult(StringBuilder uri, Object request, Class<?> classType) {
 		mapper.configure(SerializationFeature.FAIL_ON_EMPTY_BEANS, false);
-		Object response = null;
-		StringBuilder str = new StringBuilder(this.getClass().getCanonicalName()).append(".fetchResult:")
+		StringBuilder str = new StringBuilder(this.getClass().getCanonicalName()).append(FETCH_RESULT_LOG_PREFIX)
 				.append(System.lineSeparator());
-		str.append("URI: ").append(uri.toString()).append(System.lineSeparator());
+		str.append(URI_LOG_PREFIX).append(uri.toString()).append(System.lineSeparator());
 		try {
-			str.append("Request: ").append(mapper.writeValueAsString(request)).append(System.lineSeparator());
-			log.debug(str.toString());
+			if (log.isDebugEnabled()) {
+				str.append(REQUEST_LOG_PREFIX).append(mapper.writeValueAsString(request)).append(System.lineSeparator());
+				log.debug(str.toString());
+			}
 		} catch (JsonProcessingException e) {
 			log.error("Json processing exception occured: ", e);
 		}
@@ -54,14 +58,16 @@ public class RequestServiceImpl {
 	public Object fetchResultUsingGet(StringBuilder uri) {
 		mapper.configure(SerializationFeature.FAIL_ON_EMPTY_BEANS, false);
 		Object response = null;
-		StringBuilder str = new StringBuilder(this.getClass().getCanonicalName()).append(".fetchResult:")
+		StringBuilder str = new StringBuilder(this.getClass().getCanonicalName()).append(FETCH_RESULT_LOG_PREFIX)
 				.append(System.lineSeparator());
-		str.append("URI: ").append(uri.toString()).append(System.lineSeparator());
+		str.append(URI_LOG_PREFIX).append(uri.toString()).append(System.lineSeparator());
 		try {
-			log.debug(str.toString());
+			if (log.isDebugEnabled()) {
+				log.debug(str.toString());
+			}
 			response = restTemplate.getForObject(uri.toString(), Map.class);
 		} catch (HttpClientErrorException e) {
-			log.error("External Service threw an Exception: ", e);
+			log.error(EXTERNAL_SERVICE_EXCEPTION_LOG, e);
 		} catch (Exception e) {
 			log.error("Exception while fetching from searcher: ", e);
 		}
@@ -75,101 +81,112 @@ public class RequestServiceImpl {
 	 * @return
 	 * @throws Exception
 	 */
-	public Object fetchResultUsingPost(StringBuilder uri, Object request, Class objectType,HashMap<String, String> headersValue) {
-		ObjectMapper mapper = new ObjectMapper();
-		mapper.configure(SerializationFeature.FAIL_ON_EMPTY_BEANS, false);
+	public Object fetchResultUsingPost(StringBuilder uri, Object request, Class<?> objectType,Map<String, String> headersValue) {
+		ObjectMapper localMapper = new ObjectMapper();
+		localMapper.configure(SerializationFeature.FAIL_ON_EMPTY_BEANS, false);
 		Object response = null;
-		StringBuilder str = new StringBuilder(this.getClass().getCanonicalName()).append(".fetchResult:")
-				.append(System.lineSeparator());
-		str.append("URI: ").append(uri.toString()).append(System.lineSeparator());
 		try {
-			str.append("Request: ").append(mapper.writeValueAsString(request)).append(System.lineSeparator());
-			String message = str.toString();
-			log.info(message);
-			HttpHeaders headers = new HttpHeaders();
-			if (!ObjectUtils.isEmpty(headersValue)) {
-				for (Map.Entry<String, String> map : headersValue.entrySet()) {
-					headers.set(map.getKey(), map.getValue());
-				}
-			}
-			headers.set(Constants.ROOT_ORG_CONSTANT, configuration.getHubRootOrg());
-			HttpEntity<Object> entity = new HttpEntity<>(request, headers);
+			HttpEntity<Object> entity = buildPostEntity(uri, request, headersValue, localMapper);
 			response = restTemplate.postForObject(uri.toString(), entity, objectType);
 		} catch (HttpClientErrorException e) {
-			log.error("External Service threw an Exception: ", e);
+			log.error(EXTERNAL_SERVICE_EXCEPTION_LOG, e);
 		} catch (Exception e) {
-			log.error("Exception occured while calling the exteranl service: ", e);
+			log.error(GENERIC_EXTERNAL_SERVICE_EXCEPTION_LOG, e);
 		}
 		return response;
 	}
 
+	private HttpEntity<Object> buildPostEntity(StringBuilder uri, Object request, Map<String, String> headersValue,
+			ObjectMapper localMapper) throws JsonProcessingException {
+		StringBuilder str = new StringBuilder(this.getClass().getCanonicalName()).append(FETCH_RESULT_LOG_PREFIX)
+				.append(System.lineSeparator());
+		str.append(URI_LOG_PREFIX).append(uri.toString()).append(System.lineSeparator());
+		str.append(REQUEST_LOG_PREFIX).append(localMapper.writeValueAsString(request)).append(System.lineSeparator());
+		String message = str.toString();
+		log.info(message);
+		HttpHeaders headers = new HttpHeaders();
+		if (!ObjectUtils.isEmpty(headersValue)) {
+			for (Map.Entry<String, String> map : headersValue.entrySet()) {
+				headers.set(map.getKey(), map.getValue());
+			}
+		}
+		headers.set(Constants.ROOT_ORG_CONSTANT, configuration.getHubRootOrg());
+		return new HttpEntity<>(request, headers);
+	}
+
 	public Map<String, Object> fetchResultUsingPatch(String uri, Object request, Map<String, String> headersValues) {
-		ObjectMapper mapper = new ObjectMapper();
-		mapper.configure(SerializationFeature.FAIL_ON_EMPTY_BEANS, false);
+		ObjectMapper localMapper = new ObjectMapper();
+		localMapper.configure(SerializationFeature.FAIL_ON_EMPTY_BEANS, false);
 		Map<String, Object> response = null;
 		try {
 			HttpHeaders headers = new HttpHeaders();
 			if (!CollectionUtils.isEmpty(headersValues)) {
-				headersValues.forEach((k, v) -> headers.set(k, v));
+				headersValues.forEach(headers::set);
 			}
 			headers.setContentType(MediaType.APPLICATION_JSON);
 			HttpEntity<Object> entity = new HttpEntity<>(request, headers);
-			if (log.isDebugEnabled()) {
-				try {
-					StringBuilder str = new StringBuilder(this.getClass().getCanonicalName()).append(".fetchResult")
-							.append(System.lineSeparator());
-					str.append("URI: ").append(uri).append(System.lineSeparator());
-					str.append("Request: ").append(mapper.writeValueAsString(request)).append(System.lineSeparator());
-					log.debug(str.toString());
-				} catch (JsonProcessingException je) {
-				}
-			}
+			logPatchRequestIfDebug(uri, request, localMapper);
 			response = restTemplate.patchForObject(uri, entity, Map.class);
-			if (log.isDebugEnabled()) {
-				try {
-					StringBuilder str = new StringBuilder("Response: ");
-					str.append(mapper.writeValueAsString(response)).append(System.lineSeparator());
-					log.debug(str.toString());
-				} catch (JsonProcessingException je) {
-				}
-			}
+			logPatchResponseIfDebug(response, localMapper);
 		} catch (HttpClientErrorException e) {
-			try {
-				response = mapper.readValue(e.getResponseBodyAsString(), new TypeReference<HashMap<String, Object>>() {
-				});
-				response.put(Constants.HTTP_STATUS_CODE, e.getStatusCode());
-			} catch (Exception e1) {
-			}
-			log.error("Error received: " + e.getResponseBodyAsString(), e);
+			response = parsePatchErrorBody(e, localMapper);
+			log.error("Error received: {}", e.getResponseBodyAsString(), e);
 		}
 		return response;
 	}
 
-	public Object fetchResultUsingPostUnhandled(StringBuilder uri, Object request, Class objectType,HashMap<String, String> headersValue) throws Exception {
-		ObjectMapper mapper = new ObjectMapper();
-		mapper.configure(SerializationFeature.FAIL_ON_EMPTY_BEANS, false);
-		Object response = null;
-		StringBuilder str = new StringBuilder(this.getClass().getCanonicalName()).append(".fetchResult:")
-				.append(System.lineSeparator());
-		str.append("URI: ").append(uri.toString()).append(System.lineSeparator());
+	private void logPatchRequestIfDebug(String uri, Object request, ObjectMapper localMapper) {
+		if (!log.isDebugEnabled()) {
+			return;
+		}
 		try {
-			str.append("Request: ").append(mapper.writeValueAsString(request)).append(System.lineSeparator());
-			String message = str.toString();
-			log.info(message);
-			HttpHeaders headers = new HttpHeaders();
-			if (!ObjectUtils.isEmpty(headersValue)) {
-				for (Map.Entry<String, String> map : headersValue.entrySet()) {
-					headers.set(map.getKey(), map.getValue());
-				}
-			}
-			headers.set(Constants.ROOT_ORG_CONSTANT, configuration.getHubRootOrg());
-			HttpEntity<Object> entity = new HttpEntity<>(request, headers);
+			StringBuilder str = new StringBuilder(this.getClass().getCanonicalName()).append(".fetchResult")
+					.append(System.lineSeparator());
+			str.append(URI_LOG_PREFIX).append(uri).append(System.lineSeparator());
+			str.append(REQUEST_LOG_PREFIX).append(localMapper.writeValueAsString(request)).append(System.lineSeparator());
+			log.debug(str.toString());
+		} catch (JsonProcessingException je) {
+			log.debug("Unable to serialize request for debug logging", je);
+		}
+	}
+
+	private void logPatchResponseIfDebug(Map<String, Object> response, ObjectMapper localMapper) {
+		if (!log.isDebugEnabled()) {
+			return;
+		}
+		try {
+			StringBuilder str = new StringBuilder("Response: ");
+			str.append(localMapper.writeValueAsString(response)).append(System.lineSeparator());
+			log.debug(str.toString());
+		} catch (JsonProcessingException je) {
+			log.debug("Unable to serialize response for debug logging", je);
+		}
+	}
+
+	private Map<String, Object> parsePatchErrorBody(HttpClientErrorException e, ObjectMapper localMapper) {
+		try {
+			Map<String, Object> response = localMapper.readValue(e.getResponseBodyAsString(), new TypeReference<HashMap<String, Object>>() {
+			});
+			response.put(Constants.HTTP_STATUS_CODE, e.getStatusCode());
+			return response;
+		} catch (Exception e1) {
+			log.debug("Unable to parse error response body", e1);
+			return null;
+		}
+	}
+
+	public Object fetchResultUsingPostUnhandled(StringBuilder uri, Object request, Class<?> objectType,Map<String, String> headersValue) throws IOException {
+		ObjectMapper localMapper = new ObjectMapper();
+		localMapper.configure(SerializationFeature.FAIL_ON_EMPTY_BEANS, false);
+		Object response = null;
+		try {
+			HttpEntity<Object> entity = buildPostEntity(uri, request, headersValue, localMapper);
 			response = restTemplate.postForObject(uri.toString(), entity, objectType);
 		} catch (HttpClientErrorException e) {
-			log.error("External Service threw an Exception: ", e);
+			log.error(EXTERNAL_SERVICE_EXCEPTION_LOG, e);
 			throw e;
-		} catch (Exception e) {
-			log.error("Exception occured while calling the exteranl service: ", e);
+		} catch (IOException | RuntimeException e) {
+			log.error(GENERIC_EXTERNAL_SERVICE_EXCEPTION_LOG, e);
 			throw e;
 		}
 		return response;

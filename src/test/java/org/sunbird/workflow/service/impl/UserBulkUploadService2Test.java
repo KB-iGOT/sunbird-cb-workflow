@@ -24,6 +24,7 @@ import java.io.*;
 import java.util.*;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.Mockito.*;
 
 @ExtendWith(MockitoExtension.class)
@@ -79,6 +80,8 @@ class UserBulkUploadService2Test {
 
         when(configuration.getCsvDelimiter()).thenReturn(',');
         when(configuration.getTagsDelimiter()).thenReturn(";");
+        when(configuration.getLocalBasePath()).thenReturn(tempFile.getParent() + File.separator);
+        when(configuration.getCsvDesignationRegex()).thenReturn(".*");
         when(configuration.getLmsServiceHost()).thenReturn("http://lms.example.com/");
         when(configuration.getLmsUserSearchEndPoint()).thenReturn("/user/search");
         when(configuration.getGroupValues()).thenReturn(List.of("Group1"));
@@ -166,6 +169,11 @@ class UserBulkUploadService2Test {
 
         when(configuration.getCsvDelimiter()).thenReturn(',');
         when(configuration.getTagsDelimiter()).thenReturn(";");
+        when(configuration.getLocalBasePath()).thenReturn(tempFile.getParent() + File.separator);
+        when(configuration.getCsvDesignationRegex()).thenReturn(".*");
+        when(configuration.getGroupValues()).thenReturn(List.of("Group1"));
+        when(configuration.getBulkUploadCategoryValue()).thenReturn(List.of("OBC"));
+        when(configuration.getBulkUploadGenderValue()).thenReturn(List.of("Male"));
         when(configuration.getLmsServiceHost()).thenReturn("http://lms.example.com/");
 
         // Sample headers and request object
@@ -247,6 +255,8 @@ class UserBulkUploadService2Test {
         writer.write("");
         writer.close();
 
+        when(configuration.getLocalBasePath()).thenReturn(tempFile.getParent() + File.separator);
+
         Map<String, String> input = new HashMap<>();
         input.put(Constants.FILE_NAME, tempFile.getName());
         input.put(Constants.ROOT_ORG_ID, "rootOrg123");
@@ -260,6 +270,7 @@ class UserBulkUploadService2Test {
 
         when(configuration.getCsvDelimiter()).thenReturn(',');
         when(configuration.getTagsDelimiter()).thenReturn(";");
+        when(configuration.getLocalBasePath()).thenReturn(tempFile.getParent() + File.separator);
 
         FileWriter writer = new FileWriter(tempFile);
         writer.write("Full Name,Email,Phone\n");
@@ -294,6 +305,11 @@ class UserBulkUploadService2Test {
 
         when(configuration.getCsvDelimiter()).thenReturn(',');
         when(configuration.getTagsDelimiter()).thenReturn(";");
+        when(configuration.getLocalBasePath()).thenReturn(tempFile.getParent() + File.separator);
+        when(configuration.getCsvDesignationRegex()).thenReturn(".*");
+        when(configuration.getGroupValues()).thenReturn(List.of("Group1"));
+        when(configuration.getBulkUploadCategoryValue()).thenReturn(List.of("OBC"));
+        when(configuration.getBulkUploadGenderValue()).thenReturn(List.of("Male"));
         when(configuration.getLmsServiceHost()).thenReturn("http://lms.example.com/");
         when(configuration.getLmsUserSearchEndPoint()).thenReturn("/user/search");
 
@@ -343,6 +359,42 @@ class UserBulkUploadService2Test {
         // Perform
         assertDoesNotThrow(() -> service.processBulkUploadV1((HashMap<String, String>) input));
 
+    }
+
+    // ---------- processBulkUploadV1File: empty file (headers only, zero data rows) ----------
+    // Covers the totalRecordsCount == 0 branch of the FAILED/SUCCESSFUL status ternary and
+    // writeUpdatedRecordsV1's dedicated "empty file" row (EMPTY_FILE_FAILED).
+
+    @Test
+    void testProcessBulkUploadV1_emptyFile_recordsFailedStatusAndEmptyFileRow() throws Exception {
+        File emptyFile = File.createTempFile("bulk_upload_empty", ".csv");
+        try (FileWriter writer = new FileWriter(emptyFile)) {
+            writer.write("Full Name,Email,Phone,Group,Designation,Gender,Category,DOB,Mother Tongue,Employee ID,Office Pin Code,External System ID,External System,Tags\n");
+        }
+
+        Map<String, String> input = new HashMap<>();
+        input.put(Constants.FILE_NAME, emptyFile.getName());
+        input.put(Constants.ROOT_ORG_ID, "root-org-1");
+        input.put(Constants.IDENTIFIER, "bulk123");
+
+        when(configuration.getCsvDelimiter()).thenReturn(',');
+        when(configuration.getTagsDelimiter()).thenReturn(";");
+        when(configuration.getLocalBasePath()).thenReturn(emptyFile.getParent() + File.separator);
+        when(configuration.getUserBulkUpdateFolderName()).thenReturn("bulkFolder");
+        when(configuration.getWorkflowCloudContainerName()).thenReturn("container");
+
+        SBApiResponse uploadResponse = mock(SBApiResponse.class);
+        when(uploadResponse.getResponseCode()).thenReturn(HttpStatus.OK);
+        when(storageService.uploadFile(any(File.class), anyString(), anyString())).thenReturn(uploadResponse);
+
+        ArgumentCaptor<Map> fieldsCaptor = ArgumentCaptor.forClass(Map.class);
+        assertDoesNotThrow(() -> service.processBulkUploadV1((HashMap<String, String>) input));
+
+        verify(cassandraOperation).updateRecord(eq(Constants.KEYSPACE_SUNBIRD), eq(Constants.TABLE_USER_BULK_UPDATE),
+                fieldsCaptor.capture(), anyMap());
+        verify(storageService).uploadFile(any(File.class), eq("bulkFolder"), eq("container"));
+        assertEquals(Constants.FAILED_UPPERCASE, fieldsCaptor.getValue().get(Constants.STATUS));
+        assertEquals(0, fieldsCaptor.getValue().get(Constants.TOTAL_RECORDS));
     }
 
 }

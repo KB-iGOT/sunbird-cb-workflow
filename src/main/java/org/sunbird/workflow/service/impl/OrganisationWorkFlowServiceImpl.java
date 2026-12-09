@@ -2,7 +2,6 @@ package org.sunbird.workflow.service.impl;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -21,17 +20,18 @@ import java.util.Map;
 @Service
 public class OrganisationWorkFlowServiceImpl implements OrganisationWorkFlowService {
 
-    @Autowired
-    @Qualifier("workflowServiceImpl")
-    private Workflowservice workflowService;
-
-    @Autowired
-    private Configuration configuration;
-
-    @Autowired
-    private RequestServiceImpl requestServiceImpl;
+    private final Workflowservice workflowService;
+    private final Configuration configuration;
+    private final RequestServiceImpl requestServiceImpl;
 
     private Logger logger = LoggerFactory.getLogger(OrganisationWorkFlowServiceImpl.class);
+
+    public OrganisationWorkFlowServiceImpl(@Qualifier("workflowServiceImpl") Workflowservice workflowService,
+            Configuration configuration, RequestServiceImpl requestServiceImpl) {
+        this.workflowService = workflowService;
+        this.configuration = configuration;
+        this.requestServiceImpl = requestServiceImpl;
+    }
 
     /**
      * Service method to handle the creation of Users.
@@ -74,20 +74,17 @@ public class OrganisationWorkFlowServiceImpl implements OrganisationWorkFlowServ
 
     @Override
     public Response updateOrgWorkFlow(String rootOrg, String org, WfRequest wfRequest) {
-        Response response = workflowService.workflowTransition(rootOrg, org, wfRequest);
-        return response;
+        return workflowService.workflowTransition(rootOrg, org, wfRequest);
     }
 
     @Override
     public Response readOrgWFApplication(String rootOrg, String org, String wfId, String applicationId) {
-        Response response = workflowService.getWfApplication(rootOrg, org, wfId, applicationId);
-        return response;
+        return workflowService.getWfApplication(rootOrg, org, wfId, applicationId);
     }
 
     @Override
     public Response orgSearch(String rootOrg, String org, SearchCriteria criteria) {
-        Response response = workflowService.applicationsSearch(rootOrg, org, criteria, Constants.ORG_SEARCH_ENABLED);
-        return response;
+        return workflowService.applicationsSearch(rootOrg, org, criteria, Constants.ORG_SEARCH_ENABLED);
     }
 
     /**
@@ -98,32 +95,14 @@ public class OrganisationWorkFlowServiceImpl implements OrganisationWorkFlowServ
      * @return - Returns a boolean value true if the data already exists else false.
      */
     public boolean isUserDetailExists(String key, String value) {
-        Map<String, Object> reqMap = new HashMap<>();
-        reqMap.put(Constants.FILTERS, Collections.singletonMap(key, value));
-        Map<String, Object> requestObj = new HashMap<>();
-        requestObj.put(Constants.REQUEST, reqMap);
-        HashMap<String, String> headersValue = new HashMap<>();
-        headersValue.put(Constants.CONTENT_TYPE, Constants.APPLICATION_JSON);
-        try {
-            StringBuilder builder = new StringBuilder(configuration.getLmsServiceHost());
-            builder.append(configuration.getLmsUserSearchEndPoint());
-            Map<String, Object> response = (Map<String, Object>) requestServiceImpl
-                    .fetchResultUsingPost(builder, requestObj, Map.class, headersValue);
-            if (response != null && Constants.OK.equalsIgnoreCase((String)response.get(Constants.RESPONSE_CODE))) {
-                Map<String, Object> map = (Map<String, Object>) response.get(Constants.RESULT);
-                if (map.get(Constants.RESPONSE) != null) {
-                    Map<String, Object> responseObj = (Map<String, Object>) map.get(Constants.RESPONSE);
-                    int count = (int) responseObj.get(Constants.COUNT);
-                    return count != 0;
-                }
-            }
-        } catch (Exception e) {
-            logger.info("There is a error occured while searching for the user details : " + e);
-        }
-        return true;
+        return checkDetailExists(key, value, configuration.getLmsUserSearchEndPoint(), "user details");
     }
 
     public boolean isOrgDetailExists(String key, String value) {
+        return checkDetailExists(key, value, configuration.getLmsOrgSearchEndPoint(), "Org details");
+    }
+
+    private boolean checkDetailExists(String key, String value, String endpoint, String errorContext) {
         Map<String, Object> reqMap = new HashMap<>();
         reqMap.put(Constants.FILTERS, Collections.singletonMap(key, value));
         Map<String, Object> requestObj = new HashMap<>();
@@ -132,7 +111,7 @@ public class OrganisationWorkFlowServiceImpl implements OrganisationWorkFlowServ
         headersValue.put(Constants.CONTENT_TYPE, Constants.APPLICATION_JSON);
         try {
             StringBuilder builder = new StringBuilder(configuration.getLmsServiceHost());
-            builder.append(configuration.getLmsOrgSearchEndPoint());
+            builder.append(endpoint);
             Map<String, Object> response = (Map<String, Object>) requestServiceImpl
                     .fetchResultUsingPost(builder, requestObj, Map.class, headersValue);
             if (response != null && Constants.OK.equalsIgnoreCase((String)response.get(Constants.RESPONSE_CODE))) {
@@ -144,7 +123,7 @@ public class OrganisationWorkFlowServiceImpl implements OrganisationWorkFlowServ
                 }
             }
         } catch (Exception e) {
-            logger.info("There is a error occured while searching for the Org details : " + e);
+            logger.info("There is a error occured while searching for the {} : {}", errorContext, e.getMessage(), e);
         }
         return true;
     }

@@ -13,12 +13,12 @@ import org.sunbird.workflow.exception.ApplicationException;
 import org.sunbird.workflow.models.WfRequest;
 import org.sunbird.workflow.postgres.entity.WfStatusEntity;
 import org.sunbird.workflow.postgres.repo.WfStatusRepo;
+import org.sunbird.workflow.service.ServiceHistoryApprovalEventService;
 
 import java.lang.reflect.Method;
 import java.util.*;
 
 import static org.mockito.Mockito.*;
-import static org.mockito.ArgumentMatchers.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 class UserProfileWfServiceImplTest {
@@ -43,6 +43,9 @@ class UserProfileWfServiceImplTest {
 
     @Mock
     private Producer producer;
+
+    @Mock
+    private ServiceHistoryApprovalEventService serviceHistoryApprovalEventService;
 
     @BeforeEach
     void setUp() {
@@ -219,7 +222,7 @@ class UserProfileWfServiceImplTest {
         param.put(Constants.TO_VALUE, new HashMap<>());
         wfRequestParamList.add(param);
 
-        Map<String, Object> result = userProfileWfServiceImpl.updateRequestWithWF("uuid", wfRequestParamList, profileDetails);
+        Map<String, Object> result = userProfileWfServiceImpl.updateRequestWithWF(wfRequestParamList, profileDetails);
 
         assertNull(result);
     }
@@ -235,7 +238,7 @@ class UserProfileWfServiceImplTest {
         Map<String, Object> right = new HashMap<>();
         right.put("key", "value");
 
-        UserProfileWfServiceImpl.mergeLeaf(left, right, "leaf", "id");
+        UserProfileWfServiceImpl.mergeLeaf(left, right, "leaf");
 
         assertEquals("value", ((Map<String, Object>)((List<?>)left.get("leaf")).get(0)).get("key"));
     }
@@ -246,7 +249,7 @@ class UserProfileWfServiceImplTest {
         Map<String, Object> right = new HashMap<>();
         right.put("name", "dept");
 
-        UserProfileWfServiceImpl.mergeLeaf(left, right, Constants.PROFESSIONAL_DETAILS, "id");
+        UserProfileWfServiceImpl.mergeLeaf(left, right, Constants.PROFESSIONAL_DETAILS);
 
         assertTrue(left.containsKey(Constants.PROFESSIONAL_DETAILS));
     }
@@ -296,7 +299,7 @@ class UserProfileWfServiceImplTest {
         when(configuration.getLmsUserSearchEndPoint()).thenReturn("/search");
         when(requestServiceImpl.fetchResultUsingPost(any(), any(), any(), any())).thenReturn(apiResp);
 
-        HashMap<String, Object> userResult = userProfileWfServiceImpl.getUsersResult(userIds);
+        Map<String, Object> userResult = userProfileWfServiceImpl.getUsersResult(userIds);
 
         assertTrue(userResult.containsKey("u1"));
     }
@@ -387,7 +390,7 @@ class UserProfileWfServiceImplTest {
         wfRequest.setApplicationId("appId");
         wfRequest.setWfId("wfId");
         wfRequest.setServiceName(Constants.PROFILE_SERVICE_NAME);
-        wfRequest.setUpdateFieldValues(List.of(new HashMap<>(Map.of(Constants.TO_VALUE, Map.of(Constants.NAME, "dept")))));
+        wfRequest.setUpdateFieldValues(List.of(new HashMap<>(Map.of(Constants.TO_VALUE, new HashMap<>(Map.of(Constants.NAME, "dept"))))));
 
         WfStatusEntity wfStatusEntity = new WfStatusEntity();
         wfStatusEntity.setCurrentStatus(Constants.APPROVED_STATE);
@@ -398,11 +401,18 @@ class UserProfileWfServiceImplTest {
         Map<String, Object> userResults = new HashMap<>();
         userResults.put(Constants.RESPONSE, userResponse);
         Map<String, Object> readData = new HashMap<>();
+        readData.put(Constants.RESPONSE_CODE, Constants.OK);
         readData.put(Constants.RESULT, userResults);
 
+        when(configuration.getLmsServiceHost()).thenReturn("http://host/");
+        when(configuration.getUserProfileReadEndPoint()).thenReturn("/user/read/" + Constants.USER_ID_VALUE);
+        when(requestServiceImpl.fetchResultUsingGet(any())).thenReturn(readData);
+        when(mapper.convertValue(readData, Map.class)).thenReturn(readData);
         doReturn(wfStatusEntity).when(wfStatusRepo).findByApplicationIdAndWfId(any(), any());
 
         assertDoesNotThrow(()-> userProfileWfServiceImpl.updateUserProfileV2(List.of(wfRequest), "userId", null));
+
+        verify(serviceHistoryApprovalEventService).publishServiceHistoryApprovalEvent(any(), any(), any());
     }
 
     @Test
@@ -411,7 +421,7 @@ class UserProfileWfServiceImplTest {
         wfRequest.setApplicationId("appId");
         wfRequest.setWfId("wfId");
         wfRequest.setServiceName(Constants.PROFILE_SERVICE_NAME);
-        wfRequest.setUpdateFieldValues(List.of(new HashMap<>(Map.of(Constants.TO_VALUE, Map.of("other", "value")))));
+        wfRequest.setUpdateFieldValues(List.of(new HashMap<>(Map.of(Constants.TO_VALUE, new HashMap<>(Map.of("other", "value"))))));
 
         WfStatusEntity wfStatusEntity = new WfStatusEntity();
         wfStatusEntity.setCurrentStatus(Constants.APPROVED_STATE);
@@ -422,12 +432,19 @@ class UserProfileWfServiceImplTest {
         Map<String, Object> userResults = new HashMap<>();
         userResults.put(Constants.RESPONSE, userResponse);
         Map<String, Object> readData = new HashMap<>();
+        readData.put(Constants.RESPONSE_CODE, Constants.OK);
         readData.put(Constants.RESULT, userResults);
 
+        when(configuration.getLmsServiceHost()).thenReturn("http://host/");
+        when(configuration.getUserProfileReadEndPoint()).thenReturn("/user/read/" + Constants.USER_ID_VALUE);
+        when(requestServiceImpl.fetchResultUsingGet(any())).thenReturn(readData);
+        when(mapper.convertValue(readData, Map.class)).thenReturn(readData);
         doReturn(wfStatusEntity).when(wfStatusRepo).findByApplicationIdAndWfId(any(), any());
-        doReturn(new HashMap<>()).when(userProfileWfServiceImpl).updateRequestWithWF(any(), any(), any());
+        doReturn(new HashMap<>()).when(userProfileWfServiceImpl).updateRequestWithWF(any(), any());
 
         assertDoesNotThrow(()-> userProfileWfServiceImpl.updateUserProfileV2(List.of(wfRequest), "userId", null));
+
+        verify(serviceHistoryApprovalEventService).publishServiceHistoryApprovalEvent(any(), any(), any());
     }
 
     @Test
@@ -527,50 +544,17 @@ class UserProfileWfServiceImplTest {
 
         Map<String, Object> readData = new HashMap<>();
         readData.put(Constants.RESPONSE_CODE, "FAIL");
-        readData.put(Constants.PARAMS, Map.of(Constants.ERROR_MESSAGE, "Not Found"));
+        readData.put(Constants.PARAMS, new HashMap<>(Map.of(Constants.ERROR_MESSAGE, "Not Found")));
+
+        when(configuration.getLmsServiceHost()).thenReturn("http://host/");
+        when(configuration.getUserProfileReadEndPoint()).thenReturn("/user/read/" + Constants.USER_ID_VALUE);
+        when(requestServiceImpl.fetchResultUsingGet(any())).thenReturn(readData);
+        when(mapper.convertValue(readData, Map.class)).thenReturn(readData);
+        doReturn(new WfStatusEntity()).when(wfStatusRepo).findByApplicationIdAndWfId(any(), any());
 
         assertDoesNotThrow(()-> userProfileWfServiceImpl.updateUserProfileV2(wfRequests, "user1", (String) null));
-    }
 
-    @Test
-    void handlePendingRequestUpdate_shouldCallWorkflowService() throws Exception {
-        WfRequest wfRequest = new WfRequest();
-        wfRequest.setApplicationId("appId");
-        String deptName = "newDept";
-
-        // Use reflection to access private method
-        Method method = UserProfileWfServiceImpl.class.getDeclaredMethod(
-                "handlePendingRequestUpdate", WfRequest.class, String.class);
-        method.setAccessible(true);
-
-        method.invoke(userProfileWfServiceImpl, wfRequest, deptName);
-
-        ArgumentCaptor<Map<String, Object>> captor = ArgumentCaptor.forClass(Map.class);
-        verify(workflowService).updatePendingRequestsToNewMDO(captor.capture());
-
-        Map<String, Object> captured = captor.getValue();
-        assert captured != null;
-        Map<String, Object> reqBody = (Map<String, Object>) captured.get("request");
-
-        assert reqBody.get("userId").equals("appId");
-        assert reqBody.get("departmentName").equals("newDept");
-    }
-
-    @Test
-    void handlePendingRequestUpdate_shouldLogOnException() throws Exception {
-        WfRequest wfRequest = new WfRequest();
-        wfRequest.setApplicationId("appId");
-        String deptName = "newDept";
-
-        doThrow(new RuntimeException("fail")).when(workflowService).updatePendingRequestsToNewMDO(any());
-
-        Method method = UserProfileWfServiceImpl.class.getDeclaredMethod(
-                "handlePendingRequestUpdate", WfRequest.class, String.class);
-        method.setAccessible(true);
-
-        method.invoke(userProfileWfServiceImpl, wfRequest, deptName);
-
-        verify(workflowService).updatePendingRequestsToNewMDO(any());
+        verify(wfStatusRepo).save(any());
     }
 
     @Test
@@ -786,8 +770,6 @@ class UserProfileWfServiceImplTest {
 
     @Test
     void testUpdateRequestWithWF_ArrayListMatch() {
-        String uuid = "123";
-
         Map<String, Object> existingProfileDetail = new HashMap<>();
         List<Map<String, Object>> fieldData = new ArrayList<>();
         Map<String, Object> item = new HashMap<>();
@@ -806,7 +788,7 @@ class UserProfileWfServiceImplTest {
 
         when(mapper.convertValue(fieldData, ArrayList.class)).thenReturn((ArrayList) fieldData);
 
-        Map<String, Object> result = userProfileWfServiceImpl.updateRequestWithWF(uuid, wfList, existingProfileDetail);
+        Map<String, Object> result = userProfileWfServiceImpl.updateRequestWithWF(wfList, existingProfileDetail);
 
         assertNotNull(result);
         assertTrue(((List<Map<String, Object>>) result.get("fieldKey1")).get(0).containsKey("key1"));
@@ -829,7 +811,7 @@ class UserProfileWfServiceImplTest {
         // ✅ Directly pass values (no need for eq(...) when using real instances)
         when(mapper.convertValue(mapData, Map.class)).thenReturn(mapData);
 
-        Map<String, Object> result = userProfileWfServiceImpl.updateRequestWithWF("uuid", wfList, existingProfileDetail);
+        Map<String, Object> result = userProfileWfServiceImpl.updateRequestWithWF(wfList, existingProfileDetail);
 
         assertNotNull(result);
         assertTrue(((Map<String, Object>) result.get("fieldKey2")).containsKey("existingKey"));
@@ -849,7 +831,7 @@ class UserProfileWfServiceImplTest {
 
         List<HashMap<String, Object>> wfList = List.of(wfObj);
 
-        Map<String, Object> result = userProfileWfServiceImpl.updateRequestWithWF("uuid", wfList, existingProfileDetail);
+        Map<String, Object> result = userProfileWfServiceImpl.updateRequestWithWF(wfList, existingProfileDetail);
 
         assertEquals(Boolean.TRUE, result.get("verifiedKarmayogi"));
     }
@@ -865,7 +847,7 @@ class UserProfileWfServiceImplTest {
 
         List<HashMap<String, Object>> wfList = List.of(wfObj);
 
-        Map<String, Object> result = userProfileWfServiceImpl.updateRequestWithWF("uuid", wfList, existingProfileDetail);
+        Map<String, Object> result = userProfileWfServiceImpl.updateRequestWithWF(wfList, existingProfileDetail);
 
         assertEquals(Boolean.TRUE, result.get("verifiedKarmayogi"));
     }
@@ -881,7 +863,7 @@ class UserProfileWfServiceImplTest {
 
         List<HashMap<String, Object>> wfList = List.of(wfObj);
 
-        Map<String, Object> result = userProfileWfServiceImpl.updateRequestWithWF("uuid", wfList, existingProfileDetail);
+        Map<String, Object> result = userProfileWfServiceImpl.updateRequestWithWF(wfList, existingProfileDetail);
 
         List<Map<String, Object>> profList = (List<Map<String, Object>>) result.get("professionalDetails");
         assertNotNull(profList);
@@ -898,7 +880,7 @@ class UserProfileWfServiceImplTest {
 
         List<HashMap<String, Object>> wfList = List.of(wfObj);
 
-        Map<String, Object> result = userProfileWfServiceImpl.updateRequestWithWF("uuid", wfList, existingProfileDetail);
+        Map<String, Object> result = userProfileWfServiceImpl.updateRequestWithWF(wfList, existingProfileDetail);
 
         assertNull(result); // logs error and returns null
     }
@@ -999,6 +981,550 @@ class UserProfileWfServiceImplTest {
 
         assertEquals("ROOT01", profileDetails.get(Constants.MINISTRYORSTATEID));
         assertEquals("Smart Projects Venture", profileDetails.get(Constants.MINISTRYORSTATEORGNAME));
+    }
+
+    // ---------- updateProfile: profile-read failure branches (79-85) ----------
+
+    @Test
+    void updateProfile_profileReadReturnsNull_marksFailed() {
+        WfRequest wfRequest = new WfRequest();
+        wfRequest.setApplicationId("appId");
+        wfRequest.setWfId("wfId");
+        wfRequest.setServiceName(Constants.PROFILE_SERVICE_NAME);
+        wfRequest.setUpdateFieldValues(List.of(new HashMap<>(Map.of(Constants.TO_VALUE, new HashMap<>(Map.of("other", "v"))))));
+
+        WfStatusEntity wfStatusEntity = new WfStatusEntity();
+        wfStatusEntity.setCurrentStatus(Constants.APPROVED_STATE);
+        when(wfStatusRepo.findByApplicationIdAndWfId("appId", "wfId")).thenReturn(wfStatusEntity);
+        when(wfStatusRepo.save(any())).thenReturn(wfStatusEntity);
+
+        when(configuration.getLmsServiceHost()).thenReturn("http://lms-host/");
+        when(configuration.getUserProfileReadEndPoint()).thenReturn("/user/read/" + Constants.USER_ID_VALUE);
+        when(requestServiceImpl.fetchResultUsingGet(any(StringBuilder.class))).thenReturn(null);
+
+        userProfileWfServiceImpl.updateUserProfile(wfRequest);
+
+        assertEquals(Constants.FAILED, wfStatusEntity.getCurrentStatus());
+        verify(wfStatusRepo).save(wfStatusEntity);
+    }
+
+    @Test
+    void updateProfile_profileReadResponseCodeNotOk_marksFailed() throws Exception {
+        WfRequest wfRequest = new WfRequest();
+        wfRequest.setApplicationId("appId");
+        wfRequest.setWfId("wfId");
+        wfRequest.setServiceName(Constants.PROFILE_SERVICE_NAME);
+        wfRequest.setUpdateFieldValues(List.of(new HashMap<>(Map.of(Constants.TO_VALUE, new HashMap<>(Map.of("other", "v"))))));
+
+        WfStatusEntity wfStatusEntity = new WfStatusEntity();
+        wfStatusEntity.setCurrentStatus(Constants.APPROVED_STATE);
+        when(wfStatusRepo.findByApplicationIdAndWfId("appId", "wfId")).thenReturn(wfStatusEntity);
+        when(wfStatusRepo.save(any())).thenReturn(wfStatusEntity);
+
+        when(configuration.getLmsServiceHost()).thenReturn("http://lms-host/");
+        when(configuration.getUserProfileReadEndPoint()).thenReturn("/user/read/" + Constants.USER_ID_VALUE);
+
+        Map<String, Object> mockedResponse = new HashMap<>();
+        mockedResponse.put(Constants.RESPONSE_CODE, "CLIENT_ERROR");
+        mockedResponse.put(Constants.PARAMS, Map.of(Constants.ERROR_MESSAGE, "user not found"));
+        when(requestServiceImpl.fetchResultUsingGet(any(StringBuilder.class))).thenReturn(mockedResponse);
+        when(mapper.convertValue(mockedResponse, Map.class)).thenReturn(mockedResponse);
+
+        userProfileWfServiceImpl.updateUserProfile(wfRequest);
+
+        assertEquals(Constants.FAILED, wfStatusEntity.getCurrentStatus());
+        verify(wfStatusRepo).save(wfStatusEntity);
+    }
+
+    // ---------- updateProfile: updateRequestWithWF returns null (106-108) ----------
+
+    @Test
+    void updateProfile_updateRequestWithWFReturnsNull_marksFailed() {
+        WfRequest wfRequest = new WfRequest();
+        wfRequest.setApplicationId("appId");
+        wfRequest.setWfId("wfId");
+        wfRequest.setServiceName(Constants.PROFILE_SERVICE_NAME);
+        HashMap<String, Object> field = new HashMap<>();
+        field.put(Constants.FIELD_KEY, "unknownKey");
+        field.put(Constants.TO_VALUE, new HashMap<>(Map.of("x", "y")));
+        wfRequest.setUpdateFieldValues(List.of(field));
+
+        WfStatusEntity wfStatusEntity = new WfStatusEntity();
+        wfStatusEntity.setCurrentStatus(Constants.APPROVED_STATE);
+        when(wfStatusRepo.findByApplicationIdAndWfId("appId", "wfId")).thenReturn(wfStatusEntity);
+        when(wfStatusRepo.save(any())).thenReturn(wfStatusEntity);
+
+        when(configuration.getLmsServiceHost()).thenReturn("http://lms-host/");
+        when(configuration.getUserProfileReadEndPoint()).thenReturn("/user/read/" + Constants.USER_ID_VALUE);
+
+        Map<String, Object> mockedResponse = new HashMap<>();
+        Map<String, Object> result = new HashMap<>();
+        Map<String, Object> responseMap = new HashMap<>();
+        Map<String, Object> rootOrgs = new HashMap<>();
+        rootOrgs.put(Constants.ROOT_ORG_ID, "id");
+        responseMap.put(Constants.PROFILE_DETAILS, new HashMap<>());
+        responseMap.put(Constants.ROOT_ORG_CONSTANT, rootOrgs);
+        result.put("response", responseMap);
+        mockedResponse.put("responseCode", "OK");
+        mockedResponse.put("result", result);
+        when(requestServiceImpl.fetchResultUsingGet(any(StringBuilder.class))).thenReturn(mockedResponse);
+        when(mapper.convertValue(mockedResponse, Map.class)).thenReturn(mockedResponse);
+
+        userProfileWfServiceImpl.updateUserProfile(wfRequest);
+
+        assertEquals(Constants.FAILED, wfStatusEntity.getCurrentStatus());
+        verify(wfStatusRepo).save(wfStatusEntity);
+    }
+
+    // ---------- updateProfile: update API responds with a non-OK code (114-115) ----------
+
+    @Test
+    void updateProfile_updateApiRespNotOk_marksFailed() {
+        WfRequest wfRequest = new WfRequest();
+        wfRequest.setApplicationId("appId");
+        wfRequest.setWfId("wfId");
+        wfRequest.setServiceName(Constants.PROFILE_SERVICE_NAME);
+        HashMap<String, Object> field = new HashMap<>();
+        field.put(Constants.FIELD_KEY, "verifiedKarmayogi");
+        field.put(Constants.TO_VALUE, new HashMap<>(Map.of(Constants.VERIFIED_KARMAYOGI, Boolean.TRUE)));
+        wfRequest.setUpdateFieldValues(List.of(field));
+
+        WfStatusEntity wfStatusEntity = new WfStatusEntity();
+        wfStatusEntity.setCurrentStatus(Constants.APPROVED_STATE);
+        when(wfStatusRepo.findByApplicationIdAndWfId("appId", "wfId")).thenReturn(wfStatusEntity);
+        when(wfStatusRepo.save(any())).thenReturn(wfStatusEntity);
+
+        when(configuration.getLmsServiceHost()).thenReturn("http://lms-host/");
+        when(configuration.getUserProfileReadEndPoint()).thenReturn("/user/read/" + Constants.USER_ID_VALUE);
+        when(configuration.getUserProfileUpdateEndPoint()).thenReturn("/user/update");
+
+        Map<String, Object> mockedResponse = new HashMap<>();
+        Map<String, Object> result = new HashMap<>();
+        Map<String, Object> responseMap = new HashMap<>();
+        Map<String, Object> rootOrgs = new HashMap<>();
+        rootOrgs.put(Constants.ROOT_ORG_ID, "id");
+        responseMap.put(Constants.PROFILE_DETAILS, new HashMap<>(Map.of("verifiedKarmayogi", Boolean.FALSE)));
+        responseMap.put(Constants.ROOT_ORG_CONSTANT, rootOrgs);
+        result.put("response", responseMap);
+        mockedResponse.put("responseCode", "OK");
+        mockedResponse.put("result", result);
+        when(requestServiceImpl.fetchResultUsingGet(any(StringBuilder.class))).thenReturn(mockedResponse);
+        when(mapper.convertValue(mockedResponse, Map.class)).thenReturn(mockedResponse);
+
+        Map<String, Object> failedUpdateResp = new HashMap<>();
+        failedUpdateResp.put(Constants.RESPONSE_CODE, "CLIENT_ERROR");
+        failedUpdateResp.put(Constants.PARAMS, Map.of(Constants.ERROR_MESSAGE, "update rejected"));
+        when(requestServiceImpl.fetchResultUsingPatch(anyString(), any(), any())).thenReturn(failedUpdateResp);
+
+        userProfileWfServiceImpl.updateUserProfile(wfRequest);
+
+        assertEquals(Constants.FAILED, wfStatusEntity.getCurrentStatus());
+        verify(wfStatusRepo).save(wfStatusEntity);
+    }
+
+    // ---------- updateProfileVerificationStatus branches (202, 213-214) ----------
+
+    @Test
+    void updateProfileVerificationStatus_groupOnly_marksGroupVerified() throws Exception {
+        Map<String, Object> profDetail = new HashMap<>();
+        profDetail.put(Constants.GROUP, "Engineering");
+        Map<String, Object> existingProfileDetail = new HashMap<>();
+        existingProfileDetail.put(Constants.PROFESSIONAL_DETAILS, new ArrayList<>(List.of(profDetail)));
+
+        Method method = UserProfileWfServiceImpl.class.getDeclaredMethod("updateProfileVerificationStatus", Map.class);
+        method.setAccessible(true);
+        method.invoke(userProfileWfServiceImpl, existingProfileDetail);
+
+        assertEquals(Constants.VERIFIED, existingProfileDetail.get(Constants.PROFILE_GROUP_STATUS));
+        assertEquals(Constants.NOT_VERIFIED, existingProfileDetail.get(Constants.PROFILE_DESIGNATION_STATUS));
+        assertEquals(Constants.NOT_VERIFIED, existingProfileDetail.get(Constants.PROFILE_STATUS));
+    }
+
+    @Test
+    void updateProfileVerificationStatus_groupAndDesignation_marksFullyVerified() throws Exception {
+        Map<String, Object> profDetail = new HashMap<>();
+        profDetail.put(Constants.GROUP, "Engineering");
+        profDetail.put(Constants.DESIGNATION, "Manager");
+        Map<String, Object> existingProfileDetail = new HashMap<>();
+        existingProfileDetail.put(Constants.PROFESSIONAL_DETAILS, new ArrayList<>(List.of(profDetail)));
+
+        Method method = UserProfileWfServiceImpl.class.getDeclaredMethod("updateProfileVerificationStatus", Map.class);
+        method.setAccessible(true);
+        method.invoke(userProfileWfServiceImpl, existingProfileDetail);
+
+        assertEquals(Constants.VERIFIED, existingProfileDetail.get(Constants.PROFILE_STATUS));
+    }
+
+    // ---------- populateUserRecord via getUsersResult (331, 343-344) ----------
+
+    @Test
+    void getUsersResult_emptyProfileDetails_skipsRecord() {
+        Set<String> userIds = Set.of("u1");
+        Map<String, Object> content = new HashMap<>();
+        content.put(Constants.PROFILE_DETAILS, new HashMap<>());
+        content.put(Constants.USER_ID, "u1");
+
+        Map<String, Object> response = new HashMap<>();
+        response.put(Constants.CONTENT, List.of(content));
+        Map<String, Object> result = new HashMap<>();
+        result.put(Constants.RESPONSE, response);
+        Map<String, Object> apiResp = new HashMap<>();
+        apiResp.put(Constants.RESPONSE_CODE, "OK");
+        apiResp.put(Constants.RESULT, result);
+
+        when(configuration.getLmsServiceHost()).thenReturn("host");
+        when(configuration.getLmsUserSearchEndPoint()).thenReturn("/search");
+        when(requestServiceImpl.fetchResultUsingPost(any(), any(), any(), any())).thenReturn(apiResp);
+
+        Map<String, Object> userResult = userProfileWfServiceImpl.getUsersResult(userIds);
+
+        assertTrue(userResult.isEmpty());
+    }
+
+    @Test
+    void getUsersResult_withDepartmentName_addsDepartmentToRecord() {
+        Set<String> userIds = Set.of("u1");
+        Map<String, Object> content = new HashMap<>();
+        Map<String, Object> profileDetails = new HashMap<>();
+        Map<String, Object> personalDetails = new HashMap<>();
+        personalDetails.put(Constants.FIRSTNAME, "Ajay");
+        profileDetails.put(Constants.PERSONAL_DETAILS, personalDetails);
+        Map<String, Object> employmentDetails = new HashMap<>();
+        employmentDetails.put(Constants.DEPARTMENT_NAME, "Engineering Dept");
+        profileDetails.put(Constants.EMPLOYMENT_DETAILS, employmentDetails);
+        content.put(Constants.PROFILE_DETAILS, profileDetails);
+        content.put(Constants.USER_ID, "u1");
+
+        Map<String, Object> response = new HashMap<>();
+        response.put(Constants.CONTENT, List.of(content));
+        Map<String, Object> result = new HashMap<>();
+        result.put(Constants.RESPONSE, response);
+        Map<String, Object> apiResp = new HashMap<>();
+        apiResp.put(Constants.RESPONSE_CODE, "OK");
+        apiResp.put(Constants.RESULT, result);
+
+        when(configuration.getLmsServiceHost()).thenReturn("host");
+        when(configuration.getLmsUserSearchEndPoint()).thenReturn("/search");
+        when(requestServiceImpl.fetchResultUsingPost(any(), any(), any(), any())).thenReturn(apiResp);
+
+        Map<String, Object> userResult = userProfileWfServiceImpl.getUsersResult(userIds);
+
+        Map<String, Object> userRecord = (Map<String, Object>) userResult.get("u1");
+        assertEquals("Engineering Dept", userRecord.get(Constants.DEPARTMENT_NAME));
+    }
+
+    // ---------- migrationUpdate via updateProfile: migrateUser failure (394-396) ----------
+
+    @Test
+    void updateProfile_migrateUserFails_marksFailed() {
+        WfRequest wfRequest = new WfRequest();
+        wfRequest.setApplicationId("appId");
+        wfRequest.setWfId("wfId");
+        wfRequest.setDeptName("oldDept");
+        wfRequest.setServiceName(Constants.PROFILE_SERVICE_NAME);
+        HashMap<String, Object> field = new HashMap<>();
+        field.put(Constants.FIELD_KEY, Constants.PROFESSIONAL_DETAILS);
+        field.put(Constants.TO_VALUE, new HashMap<>(Map.of(Constants.NAME, "NewDept")));
+        wfRequest.setUpdateFieldValues(List.of(field));
+
+        WfStatusEntity wfStatusEntity = new WfStatusEntity();
+        wfStatusEntity.setCurrentStatus(Constants.APPROVED_STATE);
+        when(wfStatusRepo.findByApplicationIdAndWfId("appId", "wfId")).thenReturn(wfStatusEntity);
+        when(wfStatusRepo.save(any())).thenReturn(wfStatusEntity);
+
+        when(configuration.getLmsServiceHost()).thenReturn("http://lms-host/");
+        when(configuration.getUserProfileMigrateEndPoint()).thenReturn("/migrate");
+
+        Map<String, Object> migrateFailResp = new HashMap<>();
+        migrateFailResp.put(Constants.RESPONSE_CODE, "CLIENT_ERROR");
+        migrateFailResp.put(Constants.PARAMS, Map.of(Constants.ERROR_MESSAGE, "migration rejected"));
+        when(requestServiceImpl.fetchResultUsingPatch(anyString(), any(), any())).thenReturn(migrateFailResp);
+
+        userProfileWfServiceImpl.updateUserProfile(wfRequest);
+
+        assertEquals(Constants.FAILED, wfStatusEntity.getCurrentStatus());
+        assertEquals("NewDept", wfRequest.getDeptName());
+    }
+
+    // ---------- applyNameOrPhoneUpdate via reflection (457, 462, 469) ----------
+
+    @Test
+    void applyNameOrPhoneUpdate_missingToValue_returnsEarly() throws Exception {
+        Map<String, Object> valueToUpdate = new HashMap<>();
+        Map<String, Object> requestWrapper = new HashMap<>();
+
+        Method method = UserProfileWfServiceImpl.class.getDeclaredMethod("applyNameOrPhoneUpdate", Map.class, Map.class);
+        method.setAccessible(true);
+        method.invoke(userProfileWfServiceImpl, valueToUpdate, requestWrapper);
+
+        assertTrue(requestWrapper.isEmpty());
+    }
+
+    @Test
+    void applyNameOrPhoneUpdate_emptyToValue_returnsEarly() throws Exception {
+        Map<String, Object> valueToUpdate = new HashMap<>();
+        valueToUpdate.put(Constants.TO_VALUE, new HashMap<>());
+        Map<String, Object> requestWrapper = new HashMap<>();
+
+        Method method = UserProfileWfServiceImpl.class.getDeclaredMethod("applyNameOrPhoneUpdate", Map.class, Map.class);
+        method.setAccessible(true);
+        method.invoke(userProfileWfServiceImpl, valueToUpdate, requestWrapper);
+
+        assertTrue(requestWrapper.isEmpty());
+    }
+
+    @Test
+    void applyNameOrPhoneUpdate_mobileKey_setsPhone() throws Exception {
+        Map<String, Object> valueToUpdate = new HashMap<>();
+        valueToUpdate.put(Constants.TO_VALUE, new HashMap<>(Map.of(Constants.MOBILE, "9876543210")));
+        Map<String, Object> requestWrapper = new HashMap<>();
+
+        Method method = UserProfileWfServiceImpl.class.getDeclaredMethod("applyNameOrPhoneUpdate", Map.class, Map.class);
+        method.setAccessible(true);
+        method.invoke(userProfileWfServiceImpl, valueToUpdate, requestWrapper);
+
+        assertEquals("9876543210", requestWrapper.get(Constants.PHONE));
+    }
+
+    // ---------- applyMinistryOrStateDetails / fetchOrgDetails / extractFirstOrgContent (481, 487-488, 721, 732-735, 748, 756, 759) ----------
+
+    @Test
+    void applyMinistryOrStateDetails_blankDeptName_doesNotUpdate() throws Exception {
+        WfRequest wfRequest = new WfRequest();
+        wfRequest.setDeptName("");
+        Map<String, Object> updateRequest = new HashMap<>();
+
+        Method method = UserProfileWfServiceImpl.class.getDeclaredMethod("applyMinistryOrStateDetails", WfRequest.class, Map.class);
+        method.setAccessible(true);
+        method.invoke(userProfileWfServiceImpl, wfRequest, updateRequest);
+
+        assertTrue(updateRequest.isEmpty());
+    }
+
+    @Test
+    void applyMinistryOrStateDetails_orgSearchThrows_doesNotUpdate() throws Exception {
+        WfRequest wfRequest = new WfRequest();
+        wfRequest.setDeptName("someDept");
+        Map<String, Object> updateRequest = new HashMap<>();
+
+        when(configuration.getLmsServiceHost()).thenReturn("http://host/");
+        when(configuration.getLmsOrgSearchEndPoint()).thenReturn("/org/search");
+        when(requestServiceImpl.fetchResultUsingPost(any(), any(), eq(Map.class), any()))
+                .thenThrow(new RuntimeException("search failed"));
+
+        Method method = UserProfileWfServiceImpl.class.getDeclaredMethod("applyMinistryOrStateDetails", WfRequest.class, Map.class);
+        method.setAccessible(true);
+        method.invoke(userProfileWfServiceImpl, wfRequest, updateRequest);
+
+        assertTrue(updateRequest.isEmpty());
+    }
+
+    @Test
+    void applyMinistryOrStateDetails_missingOrganisationType_doesNotUpdate() throws Exception {
+        WfRequest wfRequest = new WfRequest();
+        wfRequest.setDeptName("someDept");
+        Map<String, Object> updateRequest = new HashMap<>();
+
+        when(configuration.getLmsServiceHost()).thenReturn("http://host/");
+        when(configuration.getLmsOrgSearchEndPoint()).thenReturn("/org/search");
+
+        Map<String, Object> orgDetail = new HashMap<>(Map.of(Constants.ROOT_ORG_ID, "ROOT01"));
+        Map<String, Object> response = Map.of(Constants.CONTENT, List.of(orgDetail));
+        Map<String, Object> result = Map.of(Constants.RESPONSE, response);
+        Map<String, Object> apiResp = Map.of(Constants.RESPONSE_CODE, "OK", Constants.RESULT, result);
+        when(requestServiceImpl.fetchResultUsingPost(any(), any(), eq(Map.class), any())).thenReturn(apiResp);
+
+        Method method = UserProfileWfServiceImpl.class.getDeclaredMethod("applyMinistryOrStateDetails", WfRequest.class, Map.class);
+        method.setAccessible(true);
+        method.invoke(userProfileWfServiceImpl, wfRequest, updateRequest);
+
+        assertTrue(updateRequest.isEmpty());
+    }
+
+    @Test
+    void applyMinistryOrStateDetails_spvOrgType_doesNotUpdate() throws Exception {
+        WfRequest wfRequest = new WfRequest();
+        wfRequest.setDeptName("spvDept");
+        Map<String, Object> updateRequest = new HashMap<>();
+
+        when(configuration.getLmsServiceHost()).thenReturn("http://host/");
+        when(configuration.getLmsOrgSearchEndPoint()).thenReturn("/org/search");
+
+        Map<String, Object> orgDetail = Map.of(Constants.ORGANISATION_TYPE, Constants.SPV_ORGTYPEVALUE);
+        Map<String, Object> response = Map.of(Constants.CONTENT, List.of(orgDetail));
+        Map<String, Object> result = Map.of(Constants.RESPONSE, response);
+        Map<String, Object> apiResp = Map.of(Constants.RESPONSE_CODE, "OK", Constants.RESULT, result);
+        when(requestServiceImpl.fetchResultUsingPost(any(), any(), eq(Map.class), any())).thenReturn(apiResp);
+
+        Method method = UserProfileWfServiceImpl.class.getDeclaredMethod("applyMinistryOrStateDetails", WfRequest.class, Map.class);
+        method.setAccessible(true);
+        method.invoke(userProfileWfServiceImpl, wfRequest, updateRequest);
+
+        assertTrue(updateRequest.isEmpty());
+    }
+
+    @Test
+    void applyMinistryOrStateDetails_responseMissingContentList_doesNotUpdate() throws Exception {
+        WfRequest wfRequest = new WfRequest();
+        wfRequest.setDeptName("someDept");
+        Map<String, Object> updateRequest = new HashMap<>();
+
+        when(configuration.getLmsServiceHost()).thenReturn("http://host/");
+        when(configuration.getLmsOrgSearchEndPoint()).thenReturn("/org/search");
+
+        Map<String, Object> response = Map.of("notContent", "x");
+        Map<String, Object> result = Map.of(Constants.RESPONSE, response);
+        Map<String, Object> apiResp = Map.of(Constants.RESPONSE_CODE, "OK", Constants.RESULT, result);
+        when(requestServiceImpl.fetchResultUsingPost(any(), any(), eq(Map.class), any())).thenReturn(apiResp);
+
+        Method method = UserProfileWfServiceImpl.class.getDeclaredMethod("applyMinistryOrStateDetails", WfRequest.class, Map.class);
+        method.setAccessible(true);
+        method.invoke(userProfileWfServiceImpl, wfRequest, updateRequest);
+
+        assertTrue(updateRequest.isEmpty());
+    }
+
+    @Test
+    void applyMinistryOrStateDetails_responseNotOk_doesNotUpdate() throws Exception {
+        WfRequest wfRequest = new WfRequest();
+        wfRequest.setDeptName("someDept");
+        Map<String, Object> updateRequest = new HashMap<>();
+
+        when(configuration.getLmsServiceHost()).thenReturn("http://host/");
+        when(configuration.getLmsOrgSearchEndPoint()).thenReturn("/org/search");
+
+        Map<String, Object> apiResp = Map.of(Constants.RESPONSE_CODE, "CLIENT_ERROR");
+        when(requestServiceImpl.fetchResultUsingPost(any(), any(), eq(Map.class), any())).thenReturn(apiResp);
+
+        Method method = UserProfileWfServiceImpl.class.getDeclaredMethod("applyMinistryOrStateDetails", WfRequest.class, Map.class);
+        method.setAccessible(true);
+        method.invoke(userProfileWfServiceImpl, wfRequest, updateRequest);
+
+        assertTrue(updateRequest.isEmpty());
+    }
+
+    @Test
+    void applyMinistryOrStateDetails_emptyContentList_doesNotUpdate() throws Exception {
+        WfRequest wfRequest = new WfRequest();
+        wfRequest.setDeptName("someDept");
+        Map<String, Object> updateRequest = new HashMap<>();
+
+        when(configuration.getLmsServiceHost()).thenReturn("http://host/");
+        when(configuration.getLmsOrgSearchEndPoint()).thenReturn("/org/search");
+
+        Map<String, Object> response = Map.of(Constants.CONTENT, Collections.emptyList());
+        Map<String, Object> result = Map.of(Constants.RESPONSE, response);
+        Map<String, Object> apiResp = Map.of(Constants.RESPONSE_CODE, "OK", Constants.RESULT, result);
+        when(requestServiceImpl.fetchResultUsingPost(any(), any(), eq(Map.class), any())).thenReturn(apiResp);
+
+        Method method = UserProfileWfServiceImpl.class.getDeclaredMethod("applyMinistryOrStateDetails", WfRequest.class, Map.class);
+        method.setAccessible(true);
+        method.invoke(userProfileWfServiceImpl, wfRequest, updateRequest);
+
+        assertTrue(updateRequest.isEmpty());
+    }
+
+    // ---------- getHeadersWithXAuth via assignRole (504) ----------
+
+    @Test
+    void assignRole_withUserToken_includesXAuthHeader() {
+        when(configuration.getLmsServiceHost()).thenReturn("http://host/");
+        when(configuration.getLmsAssignRoleEndPoint()).thenReturn("/assign");
+
+        ArgumentCaptor<HashMap> headersCaptor = ArgumentCaptor.forClass(HashMap.class);
+        Map<String, Object> readData = Map.of(Constants.RESPONSE_CODE, "OK");
+        when(requestServiceImpl.fetchResultUsingPost(any(), any(), eq(Map.class), headersCaptor.capture()))
+                .thenReturn(readData);
+
+        boolean result = userProfileWfServiceImpl.assignRole("org1", "user1", "token123");
+
+        assertTrue(result);
+        assertEquals("token123", headersCaptor.getValue().get(Constants.X_AUTH_TOKEN));
+    }
+
+    // ---------- updateUserProfileForBulkUpload (596-597) ----------
+
+    @Test
+    void updateUserProfileForBulkUpload_delegatesToUpdateProfile() {
+        WfRequest wfRequest = new WfRequest();
+        wfRequest.setApplicationId("appId");
+        wfRequest.setUpdateFieldValues(List.of(new HashMap<>(Map.of(Constants.TO_VALUE, new HashMap<>(Map.of("other", "v"))))));
+
+        when(configuration.getLmsServiceHost()).thenReturn("http://lms-host/");
+        when(configuration.getUserProfileReadEndPoint()).thenReturn("/user/read/" + Constants.USER_ID_VALUE);
+        when(requestServiceImpl.fetchResultUsingGet(any(StringBuilder.class))).thenReturn(null);
+
+        assertDoesNotThrow(() -> userProfileWfServiceImpl.updateUserProfileForBulkUpload(wfRequest));
+
+        verify(requestServiceImpl).fetchResultUsingGet(any(StringBuilder.class));
+    }
+
+    // ---------- isEligibleForProfileUpdate: USER_PROFILE_FLAG_SERVICE branch (632) ----------
+
+    @Test
+    void updateUserProfileV2_userProfileFlagServiceProcessedState_isEligible() {
+        WfRequest wfRequest = new WfRequest();
+        wfRequest.setApplicationId("appId");
+        wfRequest.setWfId("wfId");
+        wfRequest.setServiceName(Constants.USER_PROFILE_FLAG_SERVICE);
+        wfRequest.setUpdateFieldValues(List.of(new HashMap<>(Map.of(Constants.TO_VALUE, new HashMap<>(Map.of("other", "value"))))));
+
+        WfStatusEntity wfStatusEntity = new WfStatusEntity();
+        wfStatusEntity.setCurrentStatus(Constants.PROCESSED_STATE);
+
+        Map<String, Object> profileDetails = new HashMap<>();
+        Map<String, Object> userResponse = new HashMap<>();
+        userResponse.put(Constants.PROFILE_DETAILS, profileDetails);
+        Map<String, Object> userResults = new HashMap<>();
+        userResults.put(Constants.RESPONSE, userResponse);
+        Map<String, Object> readData = new HashMap<>();
+        readData.put(Constants.RESPONSE_CODE, Constants.OK);
+        readData.put(Constants.RESULT, userResults);
+
+        when(configuration.getLmsServiceHost()).thenReturn("http://host/");
+        when(configuration.getUserProfileReadEndPoint()).thenReturn("/user/read/" + Constants.USER_ID_VALUE);
+        when(requestServiceImpl.fetchResultUsingGet(any())).thenReturn(readData);
+        when(mapper.convertValue(readData, Map.class)).thenReturn(readData);
+        doReturn(wfStatusEntity).when(wfStatusRepo).findByApplicationIdAndWfId(any(), any());
+        doReturn(new HashMap<>()).when(userProfileWfServiceImpl).updateRequestWithWF(any(), any());
+
+        assertDoesNotThrow(() -> userProfileWfServiceImpl.updateUserProfileV2(List.of(wfRequest), "userId", null));
+
+        verify(serviceHistoryApprovalEventService).publishServiceHistoryApprovalEvent(any(), any(), any());
+    }
+
+    // ---------- updateUserProfileData: null API response branch (668-670) ----------
+
+    @Test
+    void updateUserProfileData_nullApiResponse_marksAllFailed() throws Exception {
+        String userId = "userId";
+        Map<String, Object> profileDetails = new HashMap<>();
+
+        WfRequest wfRequest = new WfRequest();
+        wfRequest.setApplicationId("appId");
+        wfRequest.setWfId("wfId");
+        wfRequest.getUpdateFieldValues();
+        HashMap<String, Object> field = new HashMap<>();
+        field.put(Constants.TO_VALUE, new HashMap<>(Map.of("otherField", "value")));
+        wfRequest.setUpdateFieldValues(new ArrayList<>(List.of(field)));
+
+        List<WfRequest> wfRequests = Collections.singletonList(wfRequest);
+
+        when(configuration.getLmsServiceHost()).thenReturn("http://lms/");
+        when(configuration.getUserProfileUpdateEndPoint()).thenReturn("update");
+        when(requestServiceImpl.fetchResultUsingPatch(anyString(), any(), any())).thenReturn(null);
+
+        WfStatusEntity wfStatusEntity = new WfStatusEntity();
+        when(wfStatusRepo.findByApplicationIdAndWfId("appId", "wfId")).thenReturn(wfStatusEntity);
+        when(wfStatusRepo.save(any())).thenReturn(wfStatusEntity);
+
+        Method method = UserProfileWfServiceImpl.class.getDeclaredMethod(
+                "updateUserProfileData", String.class, Map.class, List.class, String.class);
+        method.setAccessible(true);
+
+        method.invoke(userProfileWfServiceImpl, userId, profileDetails, wfRequests, (String) null);
+
+        assertEquals(Constants.FAILED, wfStatusEntity.getCurrentStatus());
     }
 
     // ── KPI 1.4 – VERIFIED_PROFILE karma event tests ──────────────────────────────

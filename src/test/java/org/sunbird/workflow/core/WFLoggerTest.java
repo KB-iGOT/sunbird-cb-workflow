@@ -109,6 +109,40 @@ class WFLoggerTest {
     }
 
 
+    @Test
+    void testErrorLogging_whenErrorDisabled_logsNothing() {
+        LoggerContext ctx = (LoggerContext) LogManager.getContext(false);
+        org.apache.logging.log4j.core.config.Configuration config = ctx.getConfiguration();
+        String rootName = config.getRootLogger().getName();
+        try {
+            Configurator.setLevel(rootName, Level.OFF);
+
+            WFLogger logger = new WFLogger("TestClass");
+            logger.error(new IllegalArgumentException("should not be logged"));
+
+            assertTrue(logMessages.stream().noneMatch(m -> m.contains("should not be logged")));
+        } finally {
+            Configurator.setLevel(rootName, Level.ALL);
+        }
+    }
+
+    @Test
+    void testFatalLogging_whenFatalDisabled_logsNothing() {
+        LoggerContext ctx = (LoggerContext) LogManager.getContext(false);
+        org.apache.logging.log4j.core.config.Configuration config = ctx.getConfiguration();
+        String rootName = config.getRootLogger().getName();
+        try {
+            Configurator.setLevel(rootName, Level.OFF);
+
+            WFLogger logger = new WFLogger("TestClass");
+            logger.fatal(new RuntimeException("should not be logged either"));
+
+            assertTrue(logMessages.stream().noneMatch(m -> m.contains("should not be logged either")));
+        } finally {
+            Configurator.setLevel(rootName, Level.ALL);
+        }
+    }
+
     // Custom appender to capture logs
     static class TestAppender extends AbstractAppender {
         protected TestAppender(String name) {

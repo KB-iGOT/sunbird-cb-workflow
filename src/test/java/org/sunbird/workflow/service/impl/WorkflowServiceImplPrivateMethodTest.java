@@ -6,7 +6,6 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
-import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -14,6 +13,7 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.core.io.InputStreamResource;
+import org.springframework.data.domain.Pageable;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -27,6 +27,7 @@ import org.sunbird.workflow.models.*;
 import org.sunbird.workflow.postgres.entity.WfStatusEntity;
 import org.sunbird.workflow.postgres.repo.WfStatusRepo;
 import org.sunbird.workflow.utils.NotificationTriggerService;
+import org.sunbird.workflow.utils.UserUtil;
 
 import java.io.File;
 import java.nio.file.Files;
@@ -61,6 +62,15 @@ class WorkflowServiceImplPrivateMethodTest {
 
     @Mock
     NotificationTriggerService notificationTriggerService;
+
+    @Mock
+    UserUtil userUtil;
+
+    @Mock
+    org.sunbird.workflow.utils.CassandraOperation cassandraOperation;
+
+    @Mock
+    org.sunbird.workflow.producer.Producer producer;
 
     @BeforeEach
     void setup() {
@@ -218,88 +228,6 @@ class WorkflowServiceImplPrivateMethodTest {
 
 
     @Test
-    void testGetNextApplicableActions_emptyList() throws Exception {
-        when(mapper.writeValueAsString(null)).thenReturn("[]");
-
-        String result = ReflectionTestUtils.invokeMethod(
-                workflowService,
-                "getNextApplicableActions",
-                (Object) null
-        );
-
-        assertEquals("[]", result);
-        verify(mapper).writeValueAsString(null);
-    }
-
-    @Test
-    void testGetNextApplicableActions_withActions() throws Exception {
-        List<WfAction> actions = new ArrayList<>();
-        WfAction action = new WfAction();
-        action.setAction("APPROVE");
-        action.setRoles(List.of("role1", "role2"));
-        actions.add(action);
-
-        when(mapper.writeValueAsString(any())).thenReturn("[{\"action\":\"APPROVE\",\"roles\":[\"role1\",\"role2\"]}]");
-
-        String result = ReflectionTestUtils.invokeMethod(
-                workflowService,
-                "getNextApplicableActions",
-                actions
-        );
-
-        assertNotNull(result);
-        assertTrue(result.contains("APPROVE"));
-        verify(mapper).writeValueAsString(any());
-    }
-
-    @Test
-    void testValidateRoles_bothListsEmpty() {
-        assertDoesNotThrow(() ->
-                ReflectionTestUtils.invokeMethod(workflowService, "validateRoles", null, null)
-        );
-
-        assertDoesNotThrow(() ->
-                ReflectionTestUtils.invokeMethod(workflowService, "validateRoles", List.of(), List.of())
-        );
-
-        assertDoesNotThrow(() ->
-                ReflectionTestUtils.invokeMethod(workflowService, "validateRoles", List.of(""), List.of())
-        );
-    }
-
-    @Test
-    void testValidateRoles_actorRolesEmpty_throwsApplicationException() {
-        List<String> actorRoles = List.of();
-        List<String> allowedRoles = List.of("role1");
-
-        Executable executable = () -> ReflectionTestUtils.invokeMethod(workflowService, "validateRoles", actorRoles, allowedRoles);
-
-        ApplicationException ex = assertThrows(ApplicationException.class, executable);
-        assertEquals(Constants.WORKFLOW_ROLE_ERROR, ex.getMessage());
-    }
-
-
-    @Test
-    void testValidateRoles_rolesDoNotMatch_throwsBadRequestException() {
-        List<String> actors = List.of("actor1");
-        List<String> roles = List.of("role1", "role2");
-
-        Executable executable = () -> ReflectionTestUtils.invokeMethod(workflowService, "validateRoles", actors, roles);
-
-        BadRequestException ex = assertThrows(BadRequestException.class, executable);
-        assertEquals(Constants.WORKFLOW_ROLE_CHECK_ERROR, ex.getMessage());
-    }
-
-
-    @Test
-    void testValidateRoles_rolesMatch_ok() {
-        assertDoesNotThrow(() ->
-                ReflectionTestUtils.invokeMethod(workflowService, "validateRoles",
-                        List.of("role1", "actor2"), List.of("role1", "role2"))
-        );
-    }
-
-    @Test
     void testGetWfAction_whenActionsIsNull_shouldThrow() {
         WfStatus wfStatus = new WfStatus();
         wfStatus.setActions(null);
@@ -451,81 +379,6 @@ class WorkflowServiceImplPrivateMethodTest {
     }
 
     @Test
-    void testGetUserRoles_bothRolesPresent() {
-        String userId = "user123";
-
-        when(configuration.getLexCoreServiceHost()).thenReturn("http://lex/");
-        when(configuration.getUserRoleSearchEndpoint()).thenReturn("/roles/{user_id}");
-
-        Map<String, Object> response = new HashMap<>();
-        response.put("default_roles", List.of("default1", "default2"));
-        response.put("user_roles", List.of("role1", "role2"));
-
-        when(requestServiceImpl.fetchResultUsingGet(any())).thenReturn(response);
-
-        List<String> result = ReflectionTestUtils.invokeMethod(workflowService, "getUserRoles", userId);
-
-        assertEquals(4, result.size());
-        assertEquals(Set.of("default1", "default2", "role1", "role2"), new HashSet<>(result));
-    }
-
-    @Test
-    void testGetUserRoles_onlyDefaultRoles() {
-        String userId = "user123";
-
-        when(configuration.getLexCoreServiceHost()).thenReturn("http://lex/");
-        when(configuration.getUserRoleSearchEndpoint()).thenReturn("/roles/{user_id}");
-
-        Map<String, Object> response = new HashMap<>();
-        response.put("default_roles", List.of("default1"));
-        response.put("user_roles", null);
-
-        when(requestServiceImpl.fetchResultUsingGet(any())).thenReturn(response);
-
-        List<String> result = ReflectionTestUtils.invokeMethod(workflowService, "getUserRoles", userId);
-
-        assertEquals(1, result.size());
-        assertEquals(List.of("default1"), result);
-    }
-
-    @Test
-    void testGetUserRoles_onlyUserRoles() {
-        String userId = "user123";
-
-        when(configuration.getLexCoreServiceHost()).thenReturn("http://lex/");
-        when(configuration.getUserRoleSearchEndpoint()).thenReturn("/roles/{user_id}");
-
-        Map<String, Object> response = new HashMap<>();
-        response.put("default_roles", null);
-        response.put("user_roles", List.of("role1"));
-
-        when(requestServiceImpl.fetchResultUsingGet(any())).thenReturn(response);
-
-        List<String> result = ReflectionTestUtils.invokeMethod(workflowService, "getUserRoles", userId);
-
-        assertEquals(1, result.size());
-        assertEquals(List.of("role1"), result);
-    }
-
-    @Test
-    void testGetUserRoles_bothEmpty() {
-        String userId = "user123";
-
-        when(configuration.getLexCoreServiceHost()).thenReturn("http://lex/");
-        when(configuration.getUserRoleSearchEndpoint()).thenReturn("/roles/{user_id}");
-
-        Map<String, Object> response = new HashMap<>();
-        response.put("default_roles", null);
-        response.put("user_roles", null);
-
-        when(requestServiceImpl.fetchResultUsingGet(any())).thenReturn(response);
-
-        List<String> result = ReflectionTestUtils.invokeMethod(workflowService, "getUserRoles", userId);
-
-        assertEquals(0, result.size());
-    }
-
-    @Test
     void testPopulateSheetWithPendingRequests() throws Exception {
         // Given
         Map<String, Object> allUserDetails = new HashMap<>();
@@ -538,8 +391,8 @@ class WorkflowServiceImplPrivateMethodTest {
 
         List<Map<String, Object>> pendingRequests = new ArrayList<>();
         Map<String, Object> pendingRequest = new HashMap<>();
-        pendingRequest.put("GROUP", "Engineering");
-        pendingRequest.put("DESIGNATION", "Developer");
+        pendingRequest.put(Constants.GROUP, "Engineering");
+        pendingRequest.put(Constants.DESIGNATION, "Developer");
         pendingRequests.add(pendingRequest);
 
         String userId = "user123";
@@ -664,7 +517,7 @@ class WorkflowServiceImplPrivateMethodTest {
         String tempDir = System.getProperty("java.io.tmpdir");
         String fileName = "pendingRequest.csv";
         String csvFilePath = tempDir + File.separator + fileName;
-        Path localBasePath = Paths.get(Constants.LOCAL_BASE_PATH);
+        Path localBasePath = Paths.get("/tmp/");
         if (Files.notExists(localBasePath)) {
             Files.createDirectories(localBasePath); // ensure base path exists
         }
@@ -672,6 +525,7 @@ class WorkflowServiceImplPrivateMethodTest {
 
         Files.writeString(Paths.get(csvFilePath), csvContent);
         Files.copy(Paths.get(csvFilePath), targetPath, StandardCopyOption.REPLACE_EXISTING);
+        when(configuration.getLocalBasePath()).thenReturn("/tmp/");
 
         int size = 42;
 
@@ -769,7 +623,7 @@ class WorkflowServiceImplPrivateMethodTest {
                 .thenReturn(List.of(Map.of(Constants.TO_VALUE, Map.of("key1", "val1"))));
 
         String result = (String) ReflectionTestUtils.invokeMethod(
-                workflowService, "getKeyFromUpdateFieldValues", json);
+                org.sunbird.workflow.utils.WorkflowHelperUtil.class, "getKeyFromUpdateFieldValues", json, mapper);
 
         assertEquals("key1", result);
     }
@@ -781,7 +635,7 @@ class WorkflowServiceImplPrivateMethodTest {
                 .thenReturn(List.of(Map.of(Constants.TO_VALUE, Map.of())));
 
         String result = (String) ReflectionTestUtils.invokeMethod(
-                workflowService, "getKeyFromUpdateFieldValues", json);
+                org.sunbird.workflow.utils.WorkflowHelperUtil.class, "getKeyFromUpdateFieldValues", json, mapper);
 
         assertNull(result);
     }
@@ -889,7 +743,6 @@ void testHandleProfileServiceWorkflow_requestExists() {
 
         when(configuration.getLmsServiceHost()).thenReturn("http://host/");
         when(configuration.getLmsUserSearchEndPoint()).thenReturn("/search");
-        when(configuration.getUserProfileReadEndPoint()).thenReturn("/user/{userId}");
 
         Map<String, Object> mockedResponse =
                 Map.of("result",
@@ -898,12 +751,6 @@ void testHandleProfileServiceWorkflow_requestExists() {
 
         when(requestServiceImpl.fetchResultUsingPost(any(), any(), any(), any()))
                 .thenReturn(mockedResponse);
-
-        when(requestServiceImpl.fetchResultUsingGet(any()))
-                .thenReturn(new HashMap<>());  // mock some response
-
-        when(mapper.convertValue(any(), eq(Map.class)))
-                .thenReturn(Map.of(Constants.RESULT, Map.of(Constants.RESPONSE, Map.of())));
 
         doNothing().when(notificationTriggerService).triggerNotification(any(), any(), any(), any(), any());
 
@@ -922,7 +769,6 @@ void testHandleProfileServiceWorkflow_requestExists() {
 
         when(configuration.getLmsServiceHost()).thenReturn("http://host/");
         when(configuration.getLmsUserSearchEndPoint()).thenReturn("/search");
-        when(configuration.getUserProfileReadEndPoint()).thenReturn("/user/{userId}");
 
         // mock POST (MDO leader search)
         Map<String, Object> mockedPostResponse =
@@ -933,19 +779,15 @@ void testHandleProfileServiceWorkflow_requestExists() {
         when(requestServiceImpl.fetchResultUsingPost(any(), any(), any(), any()))
                 .thenReturn(mockedPostResponse);
 
-        // mock GET (user profile)
-        when(requestServiceImpl.fetchResultUsingGet(any()))
-                .thenReturn(new HashMap<>());
-
-        when(mapper.convertValue(any(), eq(Map.class)))
-                .thenReturn(Map.of(Constants.RESULT, Map.of(Constants.RESPONSE, Map.of(
-                        Constants.FIRST_NAME_CAMEL_CASE, "John Doe",
-                        Constants.PROFILE_DETAILS, Map.of(
-                                Constants.EMPLOYMENT_DETAILS, Map.of(
-                                        Constants.DEPARTMENT_NAME, "IT Department"
-                                )
+        // mock user profile read (now routed through UserUtil)
+        when(userUtil.userProfileRead(any())).thenReturn(Map.of(
+                Constants.FIRST_NAME_CAMEL_CASE, "John Doe",
+                Constants.PROFILE_DETAILS, Map.of(
+                        Constants.EMPLOYMENT_DETAILS, Map.of(
+                                Constants.DEPARTMENT_NAME, "IT Department"
                         )
-                ))));
+                )
+        ));
 
         doNothing().when(notificationTriggerService).triggerNotification(any(), any(), any(), any(), any());
 
@@ -993,26 +835,15 @@ void testHandleProfileServiceWorkflow_requestExists() {
         WfRequest wfRequest = new WfRequest();
         wfRequest.setUserId("user1");
 
-        when(configuration.getLmsServiceHost()).thenReturn("http://host/");
-        when(configuration.getUserProfileReadEndPoint()).thenReturn("/user/{userId}");
-
-        Map<String, Object> fakeResponse = new HashMap<>();
-        when(requestServiceImpl.fetchResultUsingGet(any())).thenReturn(fakeResponse);
-
-        Map<String, Object> expectedMap = Map.of(
-                Constants.RESULT, Map.of(
-                        Constants.RESPONSE, Map.of(
-                                Constants.FIRST_NAME_CAMEL_CASE, "John",
-                                Constants.PROFILE_DETAILS, Map.of(
-                                        Constants.EMPLOYMENT_DETAILS, Map.of(
-                                                Constants.DEPARTMENT_NAME, "IT"
-                                        )
-                                )
+        Map<String, Object> expectedUserResponse = Map.of(
+                Constants.FIRST_NAME_CAMEL_CASE, "John",
+                Constants.PROFILE_DETAILS, Map.of(
+                        Constants.EMPLOYMENT_DETAILS, Map.of(
+                                Constants.DEPARTMENT_NAME, "IT"
                         )
                 )
         );
-
-        when(mapper.convertValue(any(), eq(Map.class))).thenReturn(expectedMap);
+        when(userUtil.userProfileRead(wfRequest.getUserId())).thenReturn(expectedUserResponse);
 
         Map<String, Object> result = ReflectionTestUtils.invokeMethod(workflowService, "userProfileRead", wfRequest.getUserId());
 
@@ -1022,14 +853,241 @@ void testHandleProfileServiceWorkflow_requestExists() {
 
     @Test
     void testUserProfileRead_emptyResponse() {
-        when(configuration.getLmsServiceHost()).thenReturn("http://host/");
-        when(configuration.getUserProfileReadEndPoint()).thenReturn("/user/{userId}");
-        when(requestServiceImpl.fetchResultUsingGet(any())).thenReturn(null);
+        when(userUtil.userProfileRead("user1")).thenReturn(Collections.emptyMap());
 
         Object result = ReflectionTestUtils.invokeMethod(workflowService,
                 "userProfileRead", "user1");
 
-        assertNull(result);
+        assertEquals(Collections.emptyMap(), result);
+    }
+
+    @Test
+    void testResolveRequestKeyAndDeptName_neitherNameNorGroupNorDesignation_returnsNullRequestKey() {
+        WfRequest wfRequest = new WfRequest();
+        HashMap<String, Object> field = new HashMap<>();
+        field.put(Constants.TO_VALUE, new HashMap<>(Map.of("other", "val")));
+        wfRequest.setUpdateFieldValues(new ArrayList<>(List.of(field)));
+
+        Object result = ReflectionTestUtils.invokeMethod(workflowService, "resolveRequestKeyAndDeptName", wfRequest);
+
+        assertNull(ReflectionTestUtils.invokeMethod(result, "requestKey"));
+        assertNull(ReflectionTestUtils.invokeMethod(result, "doptName"));
+    }
+
+    @Test
+    void testUpdatePreviousRootOrgIdOnNameChange_fieldKeyNotName_skipsCassandraLookup() {
+        WfRequest wfRequest = new WfRequest();
+        HashMap<String, Object> field = new HashMap<>();
+        field.put(Constants.TO_VALUE, new HashMap<>(Map.of(Constants.GROUP, "eng")));
+        wfRequest.setUpdateFieldValues(new ArrayList<>(List.of(field)));
+
+        ReflectionTestUtils.invokeMethod(workflowService, "updatePreviousRootOrgIdOnNameChange", wfRequest);
+
+        assertNull(wfRequest.getPreviousRootOrgId());
+        verifyNoInteractions(cassandraOperation);
+    }
+
+    @Test
+    void testUpdatePreviousRootOrgIdOnNameChange_nameField_emptyUserDetails_setsNullRootOrgId() {
+        WfRequest wfRequest = new WfRequest();
+        wfRequest.setApplicationId("app1");
+        HashMap<String, Object> field = new HashMap<>();
+        field.put(Constants.TO_VALUE, new HashMap<>(Map.of(Constants.NAME, "newName")));
+        wfRequest.setUpdateFieldValues(new ArrayList<>(List.of(field)));
+
+        when(cassandraOperation.getRecordsByProperties(any(), any(), any(), any())).thenReturn(Collections.emptyList());
+
+        ReflectionTestUtils.invokeMethod(workflowService, "updatePreviousRootOrgIdOnNameChange", wfRequest);
+
+        assertNull(wfRequest.getPreviousRootOrgId());
+    }
+
+    @Test
+    void testPushWorkflowNotificationEvents_aiAssessment_neitherPendingNorRejected_noPush() {
+        WfRequest wfRequest = new WfRequest();
+        applicationStatus.setServiceName(Constants.AI_ASSESSMENT_SERVICE_NAME);
+        applicationStatus.setCurrentStatus("APPROVED");
+
+        ReflectionTestUtils.invokeMethod(workflowService, "pushWorkflowNotificationEvents", wfRequest, applicationStatus);
+
+        verifyNoInteractions(producer);
+    }
+
+    @Test
+    void testPushWorkflowNotificationEvents_aiAssessment_rejected_pushes() {
+        WfRequest wfRequest = new WfRequest();
+        applicationStatus.setServiceName(Constants.AI_ASSESSMENT_SERVICE_NAME);
+        applicationStatus.setCurrentStatus(Constants.REJECTED);
+
+        when(configuration.getWorkFlowNotificationTopic()).thenReturn("notif-topic");
+
+        ReflectionTestUtils.invokeMethod(workflowService, "pushWorkflowNotificationEvents", wfRequest, applicationStatus);
+
+        verify(producer, times(1)).push("notif-topic", wfRequest);
+    }
+
+    @Test
+    void testGetDepartmentDetails_emptyDepartmentName_returnsEmptyString() {
+        HashMap<String, Object> updatedDeptValue = new HashMap<>();
+        HashMap<String, String> toValue = new HashMap<>();
+        toValue.put("departmentName", "");
+        updatedDeptValue.put(Constants.TO_VALUE, toValue);
+
+        String result = ReflectionTestUtils.invokeMethod(workflowService, "getDepartmentDetails", updatedDeptValue);
+
+        assertEquals("", result);
+    }
+
+    @Test
+    void testIsRootOrgRequiredButMissing_rootOrgBlank_designationChangeOnly_returnsTrue() {
+        SearchCriteria criteria = new SearchCriteria();
+        criteria.setRequestType(List.of(Constants.DESIGNATION_CHANGE));
+
+        boolean result = ReflectionTestUtils.invokeMethod(workflowService, "isRootOrgRequiredButMissing", "", criteria);
+
+        assertTrue(result);
+    }
+
+    @Test
+    void testGetPageReqForApplicationSearch_offsetNull_defaultsOffsetAndForcesMaxLimit() {
+        SearchCriteria criteria = new SearchCriteria();
+        criteria.setServiceName("svc");
+        criteria.setLimit(10);
+        criteria.setOffset(null);
+        when(configuration.getDefaultOffset()).thenReturn(0);
+        when(configuration.getMaxLimit()).thenReturn(50);
+
+        Pageable pageable = ReflectionTestUtils.invokeMethod(workflowService, "getPageReqForApplicationSearch", criteria);
+
+        assertEquals(0, pageable.getPageNumber());
+        assertEquals(50, pageable.getPageSize());
+    }
+
+    @Test
+    void testGetPageReqForApplicationSearch_limitNull_usesDefaultLimit() {
+        SearchCriteria criteria = new SearchCriteria();
+        criteria.setServiceName("svc");
+        criteria.setLimit(null);
+        criteria.setOffset(5);
+        when(configuration.getDefaultLimit()).thenReturn(20);
+
+        Pageable pageable = ReflectionTestUtils.invokeMethod(workflowService, "getPageReqForApplicationSearch", criteria);
+
+        assertEquals(5, pageable.getPageNumber());
+        assertEquals(20, pageable.getPageSize());
+    }
+
+    @Test
+    void testGetPageReqForApplicationSearch_limitWithinMax_notCapped() {
+        SearchCriteria criteria = new SearchCriteria();
+        criteria.setServiceName("svc");
+        criteria.setLimit(5);
+        criteria.setOffset(2);
+        when(configuration.getMaxLimit()).thenReturn(50);
+
+        Pageable pageable = ReflectionTestUtils.invokeMethod(workflowService, "getPageReqForApplicationSearch", criteria);
+
+        assertEquals(5, pageable.getPageSize());
+    }
+
+    @Test
+    void testBuildInfosMap_blendedProgram_userIdBlank_noFiltering() {
+        SearchCriteria criteria = new SearchCriteria();
+        criteria.setServiceName(Constants.BLENDED_PROGRAM_SERVICE_NAME);
+        WfStatusEntity e1 = new WfStatusEntity();
+        e1.setUserId("u1");
+        WfStatusEntity e2 = new WfStatusEntity();
+        e2.setUserId("u2");
+
+        Map<String, List<WfStatusEntity>> result = ReflectionTestUtils.invokeMethod(
+                workflowService, "buildInfosMap", criteria, List.of(e1, e2));
+
+        assertEquals(2, result.size());
+    }
+
+    @Test
+    void testBuildInfosMap_blendedProgram_userIdPresentButNoMatch_clearsInfos() {
+        SearchCriteria criteria = new SearchCriteria();
+        criteria.setServiceName(Constants.BLENDED_PROGRAM_SERVICE_NAME);
+        criteria.setUserId("missingUser");
+        WfStatusEntity e1 = new WfStatusEntity();
+        e1.setUserId("u1");
+
+        Map<String, List<WfStatusEntity>> result = ReflectionTestUtils.invokeMethod(
+                workflowService, "buildInfosMap", criteria, List.of(e1));
+
+        assertTrue(result.isEmpty());
+    }
+
+    @Test
+    void testTriggerCommunityModeratorEventIfApplicable_nullUpdateResponse_noPush() {
+        WfRequest wfRequest = new WfRequest();
+        wfRequest.setUserId("user1");
+        applicationStatus.setRequestType(Constants.ORG_TRANSFER_REQUEST);
+
+        when(configuration.getLmsServiceHost()).thenReturn("http://host/");
+        when(configuration.getLmsUserSearchEndPoint()).thenReturn("/search");
+        when(requestServiceImpl.fetchResultUsingPost(any(), any(), any(), isNull())).thenReturn(null);
+
+        ReflectionTestUtils.invokeMethod(workflowService, "triggerCommunityModeratorEventIfApplicable", wfRequest, applicationStatus);
+
+        verifyNoInteractions(producer);
+    }
+
+    @Test
+    void testSendNotification_name_rejectAction_sendsTransferUpdateNotification() {
+        WfRequest wfRequest = new WfRequest();
+        wfRequest.setUserId("user1");
+        wfRequest.setRootOrgId("rootOrg1");
+        wfRequest.setAction(Constants.REJECT);
+
+        when(configuration.getLmsServiceHost()).thenReturn("http://host/");
+        when(configuration.getLmsUserSearchEndPoint()).thenReturn("/search");
+        when(requestServiceImpl.fetchResultUsingPost(any(), any(), any(), any())).thenReturn(
+                Map.of("result", Map.of("response", Map.of("content", List.of(Map.of("userId", "leader1"))))));
+        when(userUtil.userProfileRead(any())).thenReturn(Collections.emptyMap());
+
+        ReflectionTestUtils.invokeMethod(workflowService, "sendNotification", "name", "dept", wfRequest);
+
+        verify(notificationTriggerService).triggerNotification(eq(Constants.TRANSFER_UPDATE), eq(Constants.UPDATE), any(), any(), any());
+    }
+
+    @Test
+    void testSendNotification_name_profileDetailsEmpty_skipsTitlePlaceholder() {
+        WfRequest wfRequest = new WfRequest();
+        wfRequest.setUserId("user1");
+        wfRequest.setRootOrgId("rootOrg1");
+        wfRequest.setAction("approve");
+
+        when(configuration.getLmsServiceHost()).thenReturn("http://host/");
+        when(configuration.getLmsUserSearchEndPoint()).thenReturn("/search");
+        when(requestServiceImpl.fetchResultUsingPost(any(), any(), any(), any())).thenReturn(
+                Map.of("result", Map.of("response", Map.of("content", List.of(Map.of("userId", "leader1"))))));
+        when(userUtil.userProfileRead(any())).thenReturn(Map.of(Constants.FIRST_NAME_CAMEL_CASE, "John Doe"));
+
+        assertDoesNotThrow(() -> ReflectionTestUtils.invokeMethod(workflowService, "sendNotification", "name", "dept", wfRequest));
+
+        verify(notificationTriggerService).triggerNotification(eq(Constants.USER_TRANSFER), eq(Constants.ALERT), any(), any(), any());
+    }
+
+    @Test
+    void testSendNotification_name_employmentDetailsEmpty_skipsTitlePlaceholder() {
+        WfRequest wfRequest = new WfRequest();
+        wfRequest.setUserId("user1");
+        wfRequest.setRootOrgId("rootOrg1");
+        wfRequest.setAction("approve");
+
+        when(configuration.getLmsServiceHost()).thenReturn("http://host/");
+        when(configuration.getLmsUserSearchEndPoint()).thenReturn("/search");
+        when(requestServiceImpl.fetchResultUsingPost(any(), any(), any(), any())).thenReturn(
+                Map.of("result", Map.of("response", Map.of("content", List.of(Map.of("userId", "leader1"))))));
+        when(userUtil.userProfileRead(any())).thenReturn(Map.of(
+                Constants.FIRST_NAME_CAMEL_CASE, "John Doe",
+                Constants.PROFILE_DETAILS, Map.of("someOtherField", "x")));
+
+        assertDoesNotThrow(() -> ReflectionTestUtils.invokeMethod(workflowService, "sendNotification", "name", "dept", wfRequest));
+
+        verify(notificationTriggerService).triggerNotification(eq(Constants.USER_TRANSFER), eq(Constants.ALERT), any(), any(), any());
     }
 
     private WfRequest buildValidRequest() {

@@ -183,7 +183,7 @@ public class Constants {
 	public static final String ENROLMENT_END_DATE = "enrollment_enddate";
 	public static final String CORE_CONNECTIONS_PER_HOST_FOR_LOCAL = "coreConnectionsPerHostForLocal";
 	public static final String CORE_CONNECTIONS_PER_HOST_FOR_REMOTE = "coreConnectionsPerHostForRemote";
-	public static final String MAX_CONNECTIONS_PER_HOST_FOR_LOCAl = "maxConnectionsPerHostForLocal";
+	public static final String MAX_CONNECTIONS_PER_HOST_FOR_LOCAL = "maxConnectionsPerHostForLocal";
 	public static final String MAX_CONNECTIONS_PER_HOST_FOR_REMOTE = "maxConnectionsPerHostForRemote";
 	public static final String MAX_REQUEST_PER_CONNECTION = "maxRequestsPerConnection";
 	public static final String HEARTBEAT_INTERVAL = "heartbeatIntervalSeconds";
@@ -244,7 +244,7 @@ public class Constants {
 	public static final String ORGANIZATION_EXIST_ERROR = "Organization is already registered.";
 	public static final String ORGANIZATION_NAME ="orgName";
 	public static final String BATCH_START_DATE_ERROR = "Batch Start Date Error";
-	public static final String BATCH_SIZE_ERROR = "Batch Size Error";;
+	public static final String BATCH_SIZE_ERROR = "Batch Size Error";
 	public static final String TRUE="True";
 	public static final String ACTIVE = "active";
 	public static final String DESCRIPTION = "description";
@@ -275,7 +275,6 @@ public class Constants {
 	public static final String DOMAIN_REQUEST_ALREADY_PRESENT = "DOMAIN_REQUEST_ALREADY_PRESENT";
 	public static final String DOMAIN_REQUEST_CREATED = "DOMAIN_REQUEST_CREATED";
 	public static final String SEND_FOR_APPROVAL = "SEND_FOR_APPROVAL";
-	public static final String LOCAL_BASE_PATH= "/tmp/";
 	public static final String FILE_NAME = "fileName";
 	public static final String FILE_PATH = "filePath";
 	public static final String DATE_CREATED_ON = "dateCreatedOn";
@@ -296,7 +295,7 @@ public class Constants {
 	public static final String X_AUTH_TOKEN = "x-authenticated-user-token";
 	public static final String DOT_SEPARATOR = ".";
 	public static final String SHA_256_WITH_RSA = "SHA256withRSA";
-	public static final String _UNAUTHORIZED = "Unauthorized";
+	public static final String UNAUTHORIZED_USER_ID = "Unauthorized";
 	public static final String SUB = "sub";
 	public static final String SSO_URL = "sso.url";
 	public static final String SSO_REALM = "sso.realm";
@@ -402,7 +401,7 @@ public class Constants {
 	public static final String NOTIFICATIONS = "notifications";
 	public static final String MODERATOR_TRANSFER_SUBJECT_TEMPLATE = "Urgent: Moderator Transfer Request for \"%s\"";
 	public static final String ORG_TRANSFER_STATE = "orgTransferState";
-	public static final String inWorkflow = "inWorkflow";
+	public static final String IN_WORKFLOW_KEY = "inWorkflow";
 	public static final String GROUP_DESGINATION_ENTITIES = "groupDesignationEntities";
 	public static final String API_WORKFLOW_LOAD_CSV_BULK_APPROVAL = "api.workflow.load.csv.bulk.approval";
 	public static final String ACTION_APPROVE_REJECT = "action(approve/reject)";

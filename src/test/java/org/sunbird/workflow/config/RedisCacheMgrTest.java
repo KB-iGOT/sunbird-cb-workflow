@@ -120,4 +120,18 @@ class RedisCacheMgrTest {
         String result = redisCacheMgr.getContentFromCache("key");
         assertNull(result);
     }
+
+    @Test
+    void testDeleteCache_success() {
+        boolean result = redisCacheMgr.deleteCache("key");
+        assertTrue(result);
+        verify(jedis).del("key");
+    }
+
+    @Test
+    void testDeleteCache_exception() {
+        when(jedisPool.getResource()).thenThrow(new RuntimeException("Redis error"));
+        boolean result = redisCacheMgr.deleteCache("key");
+        assertFalse(result);
+    }
 }

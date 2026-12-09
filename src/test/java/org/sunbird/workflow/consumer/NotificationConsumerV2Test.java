@@ -140,6 +140,43 @@ class NotificationConsumerV2Test {
     }
 
     @Test
+    void testProcessMessage_validProfileService_waitsForAsyncCompletion() throws Exception {
+        ConsumerRecord<String, String> consumerRecord = new ConsumerRecord<>("topic", 0, 0, null, "value");
+
+        Map<String, Object> wfMap = new HashMap<>();
+        wfMap.put(Constants.SERVICE_NAME, Constants.PROFILE_SERVICE_NAME);
+        WfRequest req = new WfRequest();
+        List<WfRequest> wfRequests = Collections.singletonList(req);
+        wfMap.put(Constants.WORKFLOW_REQUESTS, wfRequests);
+
+        when(mapper.readValue(eq("value"), ArgumentMatchers.<TypeReference<Map<String, Object>>>any())).thenReturn(wfMap);
+        when(mapper.convertValue(any(), ArgumentMatchers.<TypeReference<List<WfRequest>>>any())).thenReturn(wfRequests);
+
+        notificationConsumer.processMessage(consumerRecord);
+
+        verify(notificationService, timeout(2000)).sendNotification(req);
+        verify(notificationService, timeout(2000)).sendNotificationToMdoAdmin(req);
+    }
+
+    @Test
+    void testProcessMessage_unsupportedService_waitsForAsyncCompletion() throws Exception {
+        ConsumerRecord<String, String> consumerRecord = new ConsumerRecord<>("topic", 0, 0, null, "value");
+
+        Map<String, Object> wfMap = new HashMap<>();
+        wfMap.put(Constants.SERVICE_NAME, "invalidService");
+        wfMap.put(Constants.WORKFLOW_REQUESTS, List.of(new WfRequest()));
+
+        when(mapper.readValue(eq("value"), ArgumentMatchers.<TypeReference<Map<String, Object>>>any())).thenReturn(wfMap);
+        when(mapper.convertValue(any(), ArgumentMatchers.<TypeReference<List<WfRequest>>>any()))
+                .thenReturn(List.of(new WfRequest()));
+
+        notificationConsumer.processMessage(consumerRecord);
+
+        verify(mapper, timeout(2000)).convertValue(any(), ArgumentMatchers.<TypeReference<List<WfRequest>>>any());
+        verifyNoInteractions(notificationService);
+    }
+
+    @Test
     void testGetCourseAttributes() {
         Map<String, Object> hierarchyMap = new HashMap<>();
         hierarchyMap.put("hierarchy", "{\"name\":\"Course A\"}");

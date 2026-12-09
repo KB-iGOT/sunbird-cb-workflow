@@ -40,6 +40,9 @@ public class Configuration {
     @Value("${lms.service.host}")
     private String lmsServiceHost;
 
+    @Value("${local.base.path:/tmp/}")
+    private String localBasePath;
+
     @Value("${lms.user.search}")
     private String lmsUserSearchEndPoint;
 
@@ -535,10 +538,6 @@ public class Configuration {
         this.multipleWfCreationEnable = multipleWfCreationEnable;
     }
 
-    public boolean isMultipleWfCreationEnable() {
-        return multipleWfCreationEnable;
-    }
-
     public String getNotifyServiceHost() {
         return notifyServiceHost;
     }
@@ -589,6 +588,10 @@ public class Configuration {
 
     public String getLmsServiceHost() {
         return lmsServiceHost;
+    }
+
+    public String getLocalBasePath() {
+        return localBasePath;
     }
 
     public void setLmsServiceHost(String lmsServiceHost) {

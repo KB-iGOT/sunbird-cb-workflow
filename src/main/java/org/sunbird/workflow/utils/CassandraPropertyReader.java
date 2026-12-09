@@ -1,5 +1,8 @@
 package org.sunbird.workflow.utils;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.Properties;
@@ -12,32 +15,25 @@ import java.util.Properties;
 
 public class CassandraPropertyReader {
 
+	private static final Logger logger = LoggerFactory.getLogger(CassandraPropertyReader.class);
+
 	private final Properties properties = new Properties();
-	  private static final String file = "cassandratablecolumn.properties";
+	  private static final String PROPERTIES_FILE_NAME = "cassandratablecolumn.properties";
 	  private static CassandraPropertyReader cassandraPropertyReader = null;
 
 	  /** private default constructor 
 	 * @throws IOException */
 	  private CassandraPropertyReader() throws IOException {
-	    InputStream in = this.getClass().getClassLoader().getResourceAsStream(file);
-	    try {
-	      properties.load(in);
-	    } catch (IOException e) {
-	    	throw e;
-	    }
+	    InputStream in = this.getClass().getClassLoader().getResourceAsStream(PROPERTIES_FILE_NAME);
+	    properties.load(in);
 	  }
 
-	  public static CassandraPropertyReader getInstance() {
+	  public static synchronized CassandraPropertyReader getInstance() {
 	    if (null == cassandraPropertyReader) {
-	      synchronized (CassandraPropertyReader.class) {
-	        if (null == cassandraPropertyReader) {
-	          try {
-				cassandraPropertyReader = new CassandraPropertyReader();
-			} catch (IOException e) {
-				// TODO Auto-generated catch block
-				e.printStackTrace();
-			}
-	        }
+	      try {
+	    	  cassandraPropertyReader = new CassandraPropertyReader();
+	      } catch (IOException e) {
+	    	  logger.error("Failed to initialize CassandraPropertyReader", e);
 	      }
 	    }
 	    return cassandraPropertyReader;

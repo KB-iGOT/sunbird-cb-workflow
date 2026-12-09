@@ -80,4 +80,34 @@ class ApplicationProcessingConsumerTest {
 
         assertDoesNotThrow(() -> consumer.processMessage(consumerRecord));
     }
+
+    @Test
+    void testProcessMessage_withValidMessage_waitsForAsyncCompletion() throws Exception {
+        String json = "{\"applicationId\":\"app123\"}";
+        ConsumerRecord<String, String> consumerRecord = new ConsumerRecord<>("topic", 0, 0, "key", json);
+        WfRequest wfRequest = new WfRequest();
+
+        when(mapper.readValue(json, WfRequest.class)).thenReturn(wfRequest);
+        when(mapper.writeValueAsString(any())).thenReturn(json);
+
+        consumer.processMessage(consumerRecord);
+
+        verify(applicationProcessingServiceImpl, timeout(2000)).processWfApplicationRequest(wfRequest);
+        verify(workflowAuditProcessingService, timeout(2000)).createAudit(wfRequest);
+        verify(applicationProcessingServiceImpl, timeout(2000)).updateDepartmentToPortalDBs(wfRequest);
+        verify(workflowESSyncServiceImpl, timeout(2000)).syncWithElasticService(wfRequest);
+    }
+
+    @Test
+    void testProcessMessage_withDeserializationException_stillInvokesDownstream() throws Exception {
+        String invalidJson = "{invalid-json}";
+        ConsumerRecord<String, String> consumerRecord = new ConsumerRecord<>("topic", 0, 0, "key", invalidJson);
+
+        when(mapper.readValue(invalidJson, WfRequest.class)).thenThrow(new RuntimeException("JSON error"));
+
+        consumer.processMessage(consumerRecord);
+
+        verify(applicationProcessingServiceImpl, timeout(2000)).processWfApplicationRequest(isNull());
+        verify(workflowAuditProcessingService, timeout(2000)).createAudit(isNull());
+    }
 }

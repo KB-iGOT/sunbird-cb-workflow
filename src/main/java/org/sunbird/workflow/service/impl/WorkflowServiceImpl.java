@@ -7,7 +7,6 @@ import org.apache.commons.collections.MapUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.apache.poi.util.StringUtil;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.core.io.InputStreamResource;
 import org.springframework.data.domain.Page;
@@ -27,7 +26,6 @@ import org.sunbird.workflow.config.Configuration;
 import org.sunbird.workflow.config.Constants;
 import org.sunbird.workflow.exception.ApplicationException;
 import org.sunbird.workflow.exception.BadRequestException;
-import org.sunbird.workflow.exception.InvalidDataInputException;
 import org.sunbird.workflow.models.*;
 import org.sunbird.workflow.postgres.entity.WfAuditEntity;
 import org.sunbird.workflow.postgres.entity.WfStatusCountDTO;
@@ -48,55 +46,54 @@ import java.time.Instant;
 import java.util.*;
 import java.util.function.Function;
 import java.util.stream.Collectors;
-import java.util.stream.Stream;
 
 @Service
 public class WorkflowServiceImpl implements Workflowservice {
 
-	@Autowired
-	private WfStatusRepo wfStatusRepo;
-
-	@Autowired
-	private WfAuditRepo wfAuditRepo;
-
-	@Autowired
-	private ObjectMapper mapper;
-
-	@Autowired
-	private Configuration configuration;
-
-	@Autowired
-	@Lazy
-	private UserProfileWfService userProfileWfService;
-
-	@Autowired
-	private RequestServiceImpl requestServiceImpl;
-
-	@Autowired
-	private Producer producer;
-
-	@Autowired
-	private CassandraOperation cassandraOperation;
-
-	@Autowired
-	AccessTokenValidator accessTokenValidator;
+	private final WfStatusRepo wfStatusRepo;
+	private final WfAuditRepo wfAuditRepo;
+	private final ObjectMapper mapper;
+	private final Configuration configuration;
+	private final UserProfileWfService userProfileWfService;
+	private final RequestServiceImpl requestServiceImpl;
+	private final Producer producer;
+	private final CassandraOperation cassandraOperation;
+	private final AccessTokenValidator accessTokenValidator;
 
 	Logger log = LogManager.getLogger(WorkflowServiceImpl.class);
 
-	@Autowired
-	LRUCache<String, List<WfStatusCountDTO>> localCache ;
+	private static final String INVALID_USER_TOKEN = "Invalid User Token";
+	private static final String RECORD_NOT_FOUND_LOG_PREFIX = "Record not found in :";
 
-	@Autowired
-	StorageService storageService;
+	private final LRUCache<String, List<WfStatusCountDTO>> localCache;
+	private final StorageService storageService;
+	private final Producer kafkaProducer;
+	private final ElasticsearchServiceManager eServiceManager;
+	private final NotificationTriggerService notificationTriggerService;
+	private final UserUtil userUtil;
 
-	@Autowired
-	Producer kafkaProducer;
-
-	@Autowired
-	ElasticsearchServiceManager eServiceManager;
-
-	@Autowired
-	NotificationTriggerService notificationTriggerService;
+	public WorkflowServiceImpl(WfStatusRepo wfStatusRepo, WfAuditRepo wfAuditRepo, ObjectMapper mapper,
+			Configuration configuration, @Lazy UserProfileWfService userProfileWfService,
+			RequestServiceImpl requestServiceImpl, Producer producer, CassandraOperation cassandraOperation,
+			AccessTokenValidator accessTokenValidator, LRUCache<String, List<WfStatusCountDTO>> localCache,
+			StorageService storageService, Producer kafkaProducer, ElasticsearchServiceManager eServiceManager,
+			NotificationTriggerService notificationTriggerService, UserUtil userUtil) {
+		this.wfStatusRepo = wfStatusRepo;
+		this.wfAuditRepo = wfAuditRepo;
+		this.mapper = mapper;
+		this.configuration = configuration;
+		this.userProfileWfService = userProfileWfService;
+		this.requestServiceImpl = requestServiceImpl;
+		this.producer = producer;
+		this.cassandraOperation = cassandraOperation;
+		this.accessTokenValidator = accessTokenValidator;
+		this.localCache = localCache;
+		this.storageService = storageService;
+		this.kafkaProducer = kafkaProducer;
+		this.eServiceManager = eServiceManager;
+		this.notificationTriggerService = notificationTriggerService;
+		this.userUtil = userUtil;
+	}
 
 	/**
 	 * Change the status of workflow application
@@ -107,7 +104,9 @@ public class WorkflowServiceImpl implements Workflowservice {
 	 * @return
 	 */
 
-	public Response workflowTransition(String rootOrg, String org, WfRequest wfRequest, String userId, String role) {
+	private record RequestKeyResolution(String requestKey, String doptName) {}
+
+	private RequestKeyResolution resolveRequestKeyAndDeptName(WfRequest wfRequest) {
 		String requestKey = null;
 		String doptName = null;
 		for (Map<String, Object> fieldChange : wfRequest.getUpdateFieldValues()) {
@@ -120,47 +119,59 @@ public class WorkflowServiceImpl implements Workflowservice {
 				requestKey = toValue.containsKey(Constants.GROUP) ? Constants.GROUP : Constants.DESIGNATION;
 			}
 		}
-		HashMap<String, String> changeStatusResponse;
+		return new RequestKeyResolution(requestKey, doptName);
+	}
+
+	private record StatusChangeOutcome(List<String> wfIds, String changedStatus, boolean aborted) {}
+
+	private StatusChangeOutcome performStatusChangeForFields(String rootOrg, String org, WfRequest wfRequest,
+			String userId, String role, Response response, HashMap<String, Object> data) {
 		List<String> wfIds = new ArrayList<>();
 		String changedStatus = null;
-		Response response = new Response();
-		HashMap<String, Object> data = new HashMap<>();
-
+		HashMap<String, String> changeStatusResponse;
 		if (configuration.getMultipleWfCreationEnable() && !CollectionUtils.isEmpty(wfRequest.getUpdateFieldValues())) {
 			String wfId = wfRequest.getWfId();
 			for (HashMap<String, Object> updatedField : wfRequest.getUpdateFieldValues()) {
 				wfRequest.setUpdateFieldValues(new ArrayList<>(Arrays.asList(updatedField)));
 				wfRequest.setWfId(wfId);
-				if (!StringUtils.isEmpty(wfRequest.getServiceName())) {
-					if (StringUtils.isEmpty(wfRequest.getWfId()) && wfRequest.getServiceName().equalsIgnoreCase(Constants.PROFILE_SERVICE_NAME)) {
-						if (handleProfileServiceWorkflow(wfRequest, response, data)) {
-							return response;
-						}
-					}
+				if (StringUtils.hasLength(wfRequest.getServiceName())
+						&& !StringUtils.hasLength(wfRequest.getWfId()) && wfRequest.getServiceName().equalsIgnoreCase(Constants.PROFILE_SERVICE_NAME)
+						&& handleProfileServiceWorkflow(wfRequest, response, data)) {
+					return new StatusChangeOutcome(wfIds, changedStatus, true);
 				}
 				changeStatusResponse = changeStatus(rootOrg, org, wfRequest, userId, role);
 				wfIds.add(changeStatusResponse.get(Constants.WF_ID_CONSTANT));
 				changedStatus = changeStatusResponse.get(Constants.STATUS);
 			}
 		} else {
-			if (!StringUtils.isEmpty(wfRequest.getServiceName())) {
-				if (StringUtils.isEmpty(wfRequest.getWfId()) && wfRequest.getServiceName().equalsIgnoreCase(Constants.PROFILE_SERVICE_NAME)) {
-					if (handleProfileServiceWorkflow(wfRequest, response, data)) {
-						return response;
-					}
-				}
+			if (StringUtils.hasLength(wfRequest.getServiceName())
+					&& !StringUtils.hasLength(wfRequest.getWfId()) && wfRequest.getServiceName().equalsIgnoreCase(Constants.PROFILE_SERVICE_NAME)
+					&& handleProfileServiceWorkflow(wfRequest, response, data)) {
+				return new StatusChangeOutcome(wfIds, changedStatus, true);
 			}
 			changeStatusResponse = changeStatus(rootOrg, org, wfRequest, userId, role);
 			wfIds.add(changeStatusResponse.get(Constants.WF_ID_CONSTANT));
 			changedStatus = changeStatusResponse.get(Constants.STATUS);
 		}
+		return new StatusChangeOutcome(wfIds, changedStatus, false);
+	}
+
+	public Response workflowTransition(String rootOrg, String org, WfRequest wfRequest, String userId, String role) {
+		RequestKeyResolution requestKeyResolution = resolveRequestKeyAndDeptName(wfRequest);
+		Response response = new Response();
+		HashMap<String, Object> data = new HashMap<>();
+
+		StatusChangeOutcome outcome = performStatusChangeForFields(rootOrg, org, wfRequest, userId, role, response, data);
+		if (outcome.aborted()) {
+			return response;
+		}
 
 		if (wfRequest.getServiceName().equalsIgnoreCase(Constants.PROFILE_SERVICE_NAME) && !wfRequest.getAction().equalsIgnoreCase(Constants.WITHDRAW)) {
-			sendNotification(requestKey, doptName, wfRequest);
+			sendNotification(requestKeyResolution.requestKey(), requestKeyResolution.doptName(), wfRequest);
 		}
-		data.put(Constants.STATUS, changedStatus);
-		data.put(Constants.WF_IDS_CONSTANT, wfIds);
-		response.put(Constants.MESSAGE, Constants.STATUS_CHANGE_MESSAGE + changedStatus);
+		data.put(Constants.STATUS, outcome.changedStatus());
+		data.put(Constants.WF_IDS_CONSTANT, outcome.wfIds());
+		response.put(Constants.MESSAGE, Constants.STATUS_CHANGE_MESSAGE + outcome.changedStatus());
 		response.put(Constants.DATA, data);
 		response.put(Constants.STATUS, HttpStatus.OK);
 		return response;
@@ -179,7 +190,7 @@ public class WorkflowServiceImpl implements Workflowservice {
 			WfStatusEntity applicationStatus = wfStatusRepo.findByRootOrgAndOrgAndApplicationIdAndWfId(rootOrg, org,
 					wfRequest.getApplicationId(), wfRequest.getWfId());
 			String serviceName=wfRequest.getServiceName();
-			if (Constants.BLENDED_PROGRAM_SERVICE_NAME.equalsIgnoreCase(wfRequest.getServiceName()) && !StringUtils.isEmpty(applicationStatus.getServiceName())) {
+			if (Constants.BLENDED_PROGRAM_SERVICE_NAME.equalsIgnoreCase(wfRequest.getServiceName()) && StringUtils.hasLength(applicationStatus.getServiceName())) {
 				serviceName = applicationStatus.getServiceName();
 			}
 			if (applicationStatus != null && applicationStatus.getCreatedOn() != null) {
@@ -203,7 +214,7 @@ public class WorkflowServiceImpl implements Workflowservice {
 				applicationStatus.setRootOrg(rootOrg);
 				applicationStatus.setOrg(org);
 				applicationStatus.setCreatedOn(new Date());
-				if (!StringUtils.isEmpty(wfRequest.getRequestType())) {
+				if (StringUtils.hasLength(wfRequest.getRequestType())) {
 					applicationStatus.setRequestType(wfRequest.getRequestType());
 				}
 				wfRequest.setWfId(wfId);
@@ -221,72 +232,13 @@ public class WorkflowServiceImpl implements Workflowservice {
 			applicationStatus.setComment(wfRequest.getComment());
 			applicationStatus.setServiceName(serviceName);
 			addModificationEntry(applicationStatus,userId,wfRequest.getAction(),role);
-			String fieldKey = null;
 			WfStatusEntity savedEntity = wfStatusRepo.save(applicationStatus);
 			if (Constants.ORG_TRANSFER_REQUEST.equalsIgnoreCase(applicationStatus.getRequestType())) {
-				log.info("Entering transfer request handling for userId: {}", applicationStatus.getUserId());
-				List<WfStatusEntity> listEntities = wfStatusRepo.findByUserIdAndCurrentStatus(savedEntity.getUserId(), Constants.SEND_FOR_APPROVAL, Boolean.TRUE);
-				Map<String, WfStatusEntity> entityMap = listEntities.stream()
-						.collect(Collectors.toMap(WfStatusEntity::getWfId, Function.identity()));
-				Map<String, Object> payload = new HashMap<>();
-				payload.put(Constants.ORG_TRANSFER_STATE, nextState);
-				payload.put(Constants.inWorkflow, inWorkflow);
-				payload.put(Constants.GROUP_DESGINATION_ENTITIES, new ArrayList<>(entityMap.values()));
-				producer.push(configuration.getTransferRequestStatusChangeTopic(), payload);
-				log.info(" Transfer status change message sent successfully for userId: {}", savedEntity.getUserId());
+				pushOrgTransferStatusChangeEvent(savedEntity, nextState, inWorkflow);
 			}
-			List<HashMap<String, Object>> updatedValueList = wfRequest.getUpdateFieldValues();
-			for(Map<String, Object> updatedValue : updatedValueList){
-				if(updatedValue.containsKey(Constants.TO_VALUE)){
-					Map<String, Object> toValue = (Map<String, Object>) updatedValue.get(Constants.TO_VALUE);
-					fieldKey = toValue.entrySet().stream().findFirst().get().getKey();
-				}
-			}
-			if(!StringUtils.isEmpty(fieldKey) && Constants.NAME.equalsIgnoreCase(fieldKey)){
-				Map<String, Object> propertyMap = new HashMap<>();
-				propertyMap.put(Constants.ID, wfRequest.getApplicationId());
-				List<Map<String, Object>> userDetails = cassandraOperation.getRecordsByProperties(
-						Constants.KEYSPACE_SUNBIRD, Constants.USER_TABLE, propertyMap, Arrays.asList(Constants.ROOT_ORG_ID));
-				String rootOrgId = null;
-				if (!CollectionUtils.isEmpty(userDetails)) {
-					rootOrgId = (String) userDetails.get(0).get(Constants.USER_ROOT_ORG_ID);
-				}
-				wfRequest.setPreviousRootOrgId(rootOrgId);
-			}
-
-			if (Constants.AI_ASSESSMENT_SERVICE_NAME
-					.equalsIgnoreCase(applicationStatus.getServiceName())) {
-
-				// APPROVED push is handled by AiAssessmentServiceImpl (needs auth token)
-				if (Constants.PENDING
-						.equalsIgnoreCase(applicationStatus.getCurrentStatus())
-						|| Constants.REJECTED
-						.equalsIgnoreCase(applicationStatus.getCurrentStatus())) {
-					producer.push(configuration.getWorkFlowNotificationTopic(), wfRequest);
-					log.info("Pushed to notification topic for state: {} userId: {}",
-							applicationStatus.getCurrentStatus(), wfRequest.getUserId());
-				}
-
-			} else {
-				producer.push(configuration.getWorkFlowNotificationTopic(), wfRequest);
-				producer.push(configuration.getWorkflowApplicationTopic(), wfRequest);
-			}
-
-			StringBuilder url = new StringBuilder(configuration.getLmsServiceHost()).append(configuration.getLmsUserSearchEndPoint());
-			Map<String, Object> request = buildUserSearchRequest(wfRequest.getUserId());
-			Map<String, Object> updateResponse = (Map<String, Object>) requestServiceImpl.fetchResultUsingPost(url, request, Map.class, null);
-			if (updateResponse != null
-					&& "OK".equalsIgnoreCase((String) updateResponse.get(Constants.RESPONSE_CODE))) {
-				if(hasCommunityModeratorRole(updateResponse) && Constants.ORG_TRANSFER_REQUEST.equalsIgnoreCase(savedEntity.getRequestType())) {
-					log.info("User {} has role COMMUNITY_MODERATOR. Triggering Kafka event...", wfRequest.getUserId());
-					producer.push(configuration.getCommunityModeratorTransferTopic(), wfRequest);
-				} else {
-					log.info("User {} does NOT have COMMUNITY_MODERATOR role. No Kafka event triggered.", wfRequest.getUserId());
-				}
-			} else {
-				log.error("Failed to retrieve user details OR response code not OK for userId: {}. No Kafka event triggered.",
-						wfRequest.getUserId());
-			}
+			updatePreviousRootOrgIdOnNameChange(wfRequest);
+			pushWorkflowNotificationEvents(wfRequest, applicationStatus);
+			triggerCommunityModeratorEventIfApplicable(wfRequest, savedEntity);
 		} catch (IOException e) {
 			throw new ApplicationException(Constants.WORKFLOW_PARSING_ERROR_MESSAGE, e);
 		}
@@ -295,24 +247,84 @@ public class WorkflowServiceImpl implements Workflowservice {
 		return data;
 	}
 
-	private void addModificationEntry(WfStatusEntity applicationStatus,String userId,String action,String role) throws IOException {
-		if(!StringUtils.isEmpty(userId) &&
-				Arrays.asList(configuration.getModificationRecordAllowActions().split(Constants.COMMA)).contains(action)) {
-			List<Map<String, Object>> historyMap = null;
-			String history = applicationStatus.getModificationHistory();
-			if (!StringUtils.isEmpty(history))
-				historyMap = mapper.readValue(history, List.class);
-			else
-				historyMap = new ArrayList<>();
-			Map<String, Object> newModification = new HashMap<>();
-			newModification.put("modifiedDate", new Date());
-			newModification.put("modifiedBy", userId);
-			newModification.put("action", action);
-			newModification.put("role", role);
-			historyMap.add(newModification);
-			applicationStatus.setModificationHistory(mapper.writeValueAsString(historyMap));
-		}
+	private void pushOrgTransferStatusChangeEvent(WfStatusEntity savedEntity, String nextState, Boolean inWorkflow) {
+		log.info("Entering transfer request handling for userId: {}", savedEntity.getUserId());
+		List<WfStatusEntity> listEntities = wfStatusRepo.findByUserIdAndCurrentStatus(savedEntity.getUserId(), Constants.SEND_FOR_APPROVAL, Boolean.TRUE);
+		Map<String, WfStatusEntity> entityMap = listEntities.stream()
+				.collect(Collectors.toMap(WfStatusEntity::getWfId, Function.identity()));
+		Map<String, Object> payload = new HashMap<>();
+		payload.put(Constants.ORG_TRANSFER_STATE, nextState);
+		payload.put(Constants.IN_WORKFLOW_KEY, inWorkflow);
+		payload.put(Constants.GROUP_DESGINATION_ENTITIES, new ArrayList<>(entityMap.values()));
+		producer.push(configuration.getTransferRequestStatusChangeTopic(), payload);
+		log.info(" Transfer status change message sent successfully for userId: {}", savedEntity.getUserId());
+	}
 
+	private String extractFirstToValueFieldKey(WfRequest wfRequest) {
+		String fieldKey = null;
+		List<HashMap<String, Object>> updatedValueList = wfRequest.getUpdateFieldValues();
+		for (Map<String, Object> updatedValue : updatedValueList) {
+			if (updatedValue.containsKey(Constants.TO_VALUE)) {
+				Map<String, Object> toValue = (Map<String, Object>) updatedValue.get(Constants.TO_VALUE);
+				Optional<Map.Entry<String, Object>> firstEntry = toValue.entrySet().stream().findFirst();
+				if (firstEntry.isPresent()) {
+					fieldKey = firstEntry.get().getKey();
+				}
+			}
+		}
+		return fieldKey;
+	}
+
+	private void updatePreviousRootOrgIdOnNameChange(WfRequest wfRequest) {
+		String fieldKey = extractFirstToValueFieldKey(wfRequest);
+		if (StringUtils.hasLength(fieldKey) && Constants.NAME.equalsIgnoreCase(fieldKey)) {
+			Map<String, Object> propertyMap = new HashMap<>();
+			propertyMap.put(Constants.ID, wfRequest.getApplicationId());
+			List<Map<String, Object>> userDetails = cassandraOperation.getRecordsByProperties(
+					Constants.KEYSPACE_SUNBIRD, Constants.USER_TABLE, propertyMap, Arrays.asList(Constants.ROOT_ORG_ID));
+			String rootOrgId = null;
+			if (!CollectionUtils.isEmpty(userDetails)) {
+				rootOrgId = (String) userDetails.get(0).get(Constants.USER_ROOT_ORG_ID);
+			}
+			wfRequest.setPreviousRootOrgId(rootOrgId);
+		}
+	}
+
+	private void pushWorkflowNotificationEvents(WfRequest wfRequest, WfStatusEntity applicationStatus) {
+		if (Constants.AI_ASSESSMENT_SERVICE_NAME.equalsIgnoreCase(applicationStatus.getServiceName())) {
+			// APPROVED push is handled by AiAssessmentServiceImpl (needs auth token)
+			if (Constants.PENDING.equalsIgnoreCase(applicationStatus.getCurrentStatus())
+					|| Constants.REJECTED.equalsIgnoreCase(applicationStatus.getCurrentStatus())) {
+				producer.push(configuration.getWorkFlowNotificationTopic(), wfRequest);
+				log.info("Pushed to notification topic for state: {} userId: {}",
+						applicationStatus.getCurrentStatus(), wfRequest.getUserId());
+			}
+		} else {
+			producer.push(configuration.getWorkFlowNotificationTopic(), wfRequest);
+			producer.push(configuration.getWorkflowApplicationTopic(), wfRequest);
+		}
+	}
+
+	private void triggerCommunityModeratorEventIfApplicable(WfRequest wfRequest, WfStatusEntity savedEntity) {
+		StringBuilder url = new StringBuilder(configuration.getLmsServiceHost()).append(configuration.getLmsUserSearchEndPoint());
+		Map<String, Object> request = buildUserSearchRequest(wfRequest.getUserId());
+		Map<String, Object> updateResponse = (Map<String, Object>) requestServiceImpl.fetchResultUsingPost(url, request, Map.class, null);
+		if (updateResponse != null
+				&& "OK".equalsIgnoreCase((String) updateResponse.get(Constants.RESPONSE_CODE))) {
+			if (hasCommunityModeratorRole(updateResponse) && Constants.ORG_TRANSFER_REQUEST.equalsIgnoreCase(savedEntity.getRequestType())) {
+				log.info("User {} has role COMMUNITY_MODERATOR. Triggering Kafka event...", wfRequest.getUserId());
+				producer.push(configuration.getCommunityModeratorTransferTopic(), wfRequest);
+			} else {
+				log.info("User {} does NOT have COMMUNITY_MODERATOR role. No Kafka event triggered.", wfRequest.getUserId());
+			}
+		} else {
+			log.error("Failed to retrieve user details OR response code not OK for userId: {}. No Kafka event triggered.",
+					wfRequest.getUserId());
+		}
+	}
+
+	private void addModificationEntry(WfStatusEntity applicationStatus,String userId,String action,String role) throws IOException {
+		WorkflowHelperUtil.addModificationEntry(configuration, mapper, applicationStatus, userId, action, role);
 	}
 
 	/**
@@ -322,7 +334,7 @@ public class WorkflowServiceImpl implements Workflowservice {
 	 * @return Response of Application Search
 	 */
 	public Response appsPCSearchV2(String rootOrg, String org, SearchCriteriaV2 searchCriteria) {
-		return getResponse(rootOrg,  appsSearchV2(rootOrg,searchCriteria));
+		return getResponse(rootOrg,  appsSearchV2(searchCriteria));
 	}
 
 	public Response applicationsSearch(String rootOrg, String org, SearchCriteria searchCriteria, boolean... isSearchEnabled) {
@@ -330,12 +342,9 @@ public class WorkflowServiceImpl implements Workflowservice {
 		Response wfApplicationSearchResponse = null;
 		switch (searchCriteria.getServiceName()) {
 			// Below statement will work as OR condition.
-			case Constants.PROFILE_SERVICE_NAME:
-			case Constants.USER_PROFILE_FLAG_SERVICE:
-			case Constants.POSITION_SERVICE_NAME:
-			case Constants.ORGANISATION_SERVICE_NAME:
-			case Constants.DOMAIN_SERVICE_NAME:
-				wfApplicationSearchResponse = applicationSearchOnApplicationIdGroup(rootOrg, searchCriteria, isSearchEnabled);
+			case Constants.PROFILE_SERVICE_NAME, Constants.USER_PROFILE_FLAG_SERVICE, Constants.POSITION_SERVICE_NAME,
+					Constants.ORGANISATION_SERVICE_NAME, Constants.DOMAIN_SERVICE_NAME:
+				wfApplicationSearchResponse = applicationSearchOnApplicationIdGroup(searchCriteria, isSearchEnabled);
 				response = getResponse(rootOrg, wfApplicationSearchResponse);
 				response.put(Constants.COUNT,wfApplicationSearchResponse.get(Constants.COUNT));
 				if(searchCriteria.getServiceName().equalsIgnoreCase(Constants.PROFILE_SERVICE_NAME)){
@@ -344,7 +353,7 @@ public class WorkflowServiceImpl implements Workflowservice {
 				break;
 			case Constants.BLENDED_PROGRAM_SERVICE_NAME: {
 				if (searchCriteria.getApplicationStatus() != null) {
-					wfApplicationSearchResponse = applicationSearchOnApplicationIdGroup(rootOrg, searchCriteria, isSearchEnabled);
+					wfApplicationSearchResponse = applicationSearchOnApplicationIdGroup(searchCriteria, isSearchEnabled);
 				} else {
 					wfApplicationSearchResponse = applicationUserSearchOnApplicationIdGroup(searchCriteria);
 				}
@@ -352,7 +361,7 @@ public class WorkflowServiceImpl implements Workflowservice {
 			}
 			break;
 			default:
-				response = applicationSearchOnApplicationIdGroup(rootOrg, searchCriteria);
+				response = applicationSearchOnApplicationIdGroup(searchCriteria);
 				break;
 		}
 
@@ -400,58 +409,13 @@ public class WorkflowServiceImpl implements Workflowservice {
 	 */
 	private void validateUserAndWfStatus(WfRequest wfRequest, WfStatus wfStatus, WfStatusEntity applicationStatus) {
 
-		if (StringUtils.isEmpty(wfRequest.getWfId()) && !wfStatus.getStartState()) {
+		if (!StringUtils.hasLength(wfRequest.getWfId()) && !Boolean.TRUE.equals(wfStatus.getStartState())) {
 			throw new ApplicationException(Constants.WORKFLOW_ID_ERROR_MESSAGE);
 		}
 		if ((!ObjectUtils.isEmpty(applicationStatus))
 				&& (!wfRequest.getState().equalsIgnoreCase(applicationStatus.getCurrentStatus()))) {
 			throw new BadRequestException("Application is in " + applicationStatus.getCurrentStatus()
 					+ " State but trying to be move in " + wfRequest.getState() + " state!");
-		}
-	}
-
-	/**
-	 * @param nextActions
-	 * @return String of next actions
-	 */
-	private String getNextApplicableActions(List<WfAction> nextActions) {
-		String applicableAction = null;
-		List<HashMap<String, Object>> nextActionArray = new ArrayList<>();
-		try {
-			if (CollectionUtils.isEmpty(nextActions)) {
-				applicableAction = mapper.writeValueAsString(nextActions);
-			} else {
-				HashMap<String, Object> actionMap = null;
-				for (WfAction action : nextActions) {
-					actionMap = new HashMap<>();
-					actionMap.put(Constants.ACTION_CONSTANT, action.getAction());
-					actionMap.put(Constants.ROLES_CONSTANT, action.getRoles());
-					nextActionArray.add(actionMap);
-				}
-				applicableAction = mapper.writeValueAsString(nextActionArray);
-			}
-		} catch (IOException e) {
-			throw new ApplicationException(Constants.JSON_PARSING_ERROR, e);
-		}
-		return applicableAction;
-	}
-
-	/**
-	 * Validate roles of actor with action role
-	 *
-	 * @param actorRoles
-	 * @param actionRoles
-	 */
-	private void validateRoles(List<String> actorRoles, List<String> actionRoles) {
-		if ((CollectionUtils.isEmpty(actionRoles))
-				|| (CollectionUtils.isEmpty(actorRoles) && CollectionUtils.isEmpty(actionRoles)))
-			return;
-		if (CollectionUtils.isEmpty(actorRoles)) {
-			throw new ApplicationException(Constants.WORKFLOW_ROLE_ERROR);
-		}
-		boolean roleFound = actorRoles.stream().anyMatch(actionRoles::contains);
-		if (!roleFound) {
-			throw new BadRequestException(Constants.WORKFLOW_ROLE_CHECK_ERROR);
 		}
 	}
 
@@ -463,19 +427,7 @@ public class WorkflowServiceImpl implements Workflowservice {
 	 * @return Work flow Action
 	 */
 	private WfAction getWfAction(String action, WfStatus wfStatus) {
-		WfAction wfAction = null;
-		if (ObjectUtils.isEmpty(wfStatus.getActions())) {
-			throw new BadRequestException(Constants.WORKFLOW_ACTION_ERROR);
-		}
-		for (WfAction filterAction : wfStatus.getActions()) {
-			if (action.equals(filterAction.getAction())) {
-				wfAction = filterAction;
-			}
-		}
-		if (ObjectUtils.isEmpty(wfAction)) {
-			throw new BadRequestException(Constants.WORKFLOW_ACTION_ERROR);
-		}
-		return wfAction;
+		return WorkflowHelperUtil.getWfAction(action, wfStatus);
 	}
 
 	/**
@@ -486,17 +438,7 @@ public class WorkflowServiceImpl implements Workflowservice {
 	 * @return Workflow State
 	 */
 	private WfStatus getWfStatus(String state, WorkFlowModel workFlowModel) {
-		WfStatus wfStatus = null;
-		for (WfStatus status : workFlowModel.getWfstates()) {
-			if (status.getState().equals(state)) {
-				wfStatus = status;
-				break;
-			}
-		}
-		if (ObjectUtils.isEmpty(wfStatus)) {
-			throw new BadRequestException(Constants.WORKFLOW_STATE_CHECK_ERROR);
-		}
-		return wfStatus;
+		return WorkflowHelperUtil.getWfStatus(state, workFlowModel);
 	}
 
 	/**
@@ -505,35 +447,7 @@ public class WorkflowServiceImpl implements Workflowservice {
 	 * @param wfRequest
 	 */
 	private void validateWfRequest(WfRequest wfRequest) {
-
-		if (StringUtils.isEmpty(wfRequest.getState())) {
-			throw new InvalidDataInputException(Constants.STATE_VALIDATION_ERROR);
-		}
-
-		if (StringUtils.isEmpty(wfRequest.getApplicationId())) {
-			throw new InvalidDataInputException(Constants.APPLICATION_ID_VALIDATION_ERROR);
-		}
-
-		if (StringUtils.isEmpty(wfRequest.getActorUserId())) {
-			throw new InvalidDataInputException(Constants.ACTOR_UUID_VALIDATION_ERROR);
-		}
-
-		if (StringUtils.isEmpty(wfRequest.getUserId())) {
-			throw new InvalidDataInputException(Constants.USER_UUID_VALIDATION_ERROR);
-		}
-
-		if (StringUtils.isEmpty(wfRequest.getAction())) {
-			throw new InvalidDataInputException(Constants.ACTION_VALIDATION_ERROR);
-		}
-
-		if (!Constants.WITHDRAW.equalsIgnoreCase(wfRequest.getAction()) && CollectionUtils.isEmpty(wfRequest.getUpdateFieldValues())) {
-			throw new InvalidDataInputException(Constants.FIELD_VALUE_VALIDATION_ERROR);
-		}
-
-		if (StringUtils.isEmpty(wfRequest.getServiceName())) {
-			throw new InvalidDataInputException(Constants.WORKFLOW_SERVICENAME_VALIDATION_ERROR);
-		}
-
+		WorkflowHelperUtil.validateWfRequest(wfRequest);
 	}
 
 	/**
@@ -647,7 +561,7 @@ public class WorkflowServiceImpl implements Workflowservice {
 		HashMap<String, List<WfAuditEntity>> history = new HashMap<>();
 
 		for (WfAuditEntity audit : wfAuditEntityList) {
-			if (StringUtils.isEmpty(history.get(audit.getWfId()))) {
+			if (history.get(audit.getWfId()) == null) {
 				List<WfAuditEntity> wfAuditEntities = new ArrayList<>(Arrays.asList(audit));
 				history.put(audit.getWfId(), wfAuditEntities);
 			} else {
@@ -658,28 +572,6 @@ public class WorkflowServiceImpl implements Workflowservice {
 		response.put(Constants.DATA, history);
 		response.put(Constants.STATUS, HttpStatus.OK);
 		return response;
-	}
-
-	/**
-	 * @param userId userId
-	 * @return list of roles for user
-	 */
-	private List<String> getUserRoles(String userId) {
-		List<String> roleList;
-		StringBuilder builder = new StringBuilder();
-		String endPoint = configuration.getUserRoleSearchEndpoint().replace("{user_id}", userId);
-		builder.append(configuration.getLexCoreServiceHost()).append(endPoint);
-		Map<String, Object> response = (Map<String, Object>) requestServiceImpl.fetchResultUsingGet(builder);
-		List<String> defaultRoles = new ArrayList<>();
-		List<String> userRoles = new ArrayList<>();
-		if (!ObjectUtils.isEmpty(response.get("default_roles"))) {
-			defaultRoles = (List<String>) response.get("default_roles");
-		}
-		if (!ObjectUtils.isEmpty(response.get("user_roles"))) {
-			userRoles = (List<String>) response.get("user_roles");
-		}
-		roleList = Stream.concat(userRoles.stream(), defaultRoles.stream()).distinct().collect(Collectors.toList());
-		return roleList;
 	}
 
 	public Response applicationSerachOnApplicationIdGrup(String rootOrg, SearchCriteria criteria) {
@@ -739,8 +631,10 @@ public class WorkflowServiceImpl implements Workflowservice {
 		applicationStatus.setLastUpdatedOn(new Date());
 		applicationStatus.setCurrentStatus(Constants.APPROVED_STATE);
 		applicationStatus.setActorUUID(wfRequest.getActorUserId());
-		applicationStatus
-				.setDeptName(getDepartmentDetails(wfRequest.getUpdateFieldValues().stream().findFirst().get()));
+		Optional<HashMap<String, Object>> firstFieldValue = wfRequest.getUpdateFieldValues().stream().findFirst();
+		if (firstFieldValue.isPresent()) {
+			applicationStatus.setDeptName(getDepartmentDetails(firstFieldValue.get()));
+		}
 		wfRequest.setWfId(wfId);
 		wfRequest.setAction(Constants.APPROVE_STATE);
 		wfRequest.setState(Constants.APPROVED_STATE);
@@ -763,18 +657,7 @@ public class WorkflowServiceImpl implements Workflowservice {
 		return response;
 	}
 
-    /*@Override
-	public Response getUserWf(String rootOrg, String org, String wid, SearchCriteria criteria) {
-		List<WfStatusEntity> wfStatusEntities = wfStatusRepo.findByRootOrgAndOrgAndServiceNameAndCurrentStatusAndUserId(
-				rootOrg, org, criteria.getServiceName(), criteria.getApplicationStatus(), wid);
-		Response response = new Response();
-		response.put(Constants.MESSAGE, Constants.SUCCESSFUL);
-		response.put(Constants.DATA, wfStatusEntities);
-		response.put(Constants.STATUS, HttpStatus.OK);
-		return response;
-	}*/
-
-	public Response appsSearchV2(String rootOrg, SearchCriteriaV2 criteria) {
+	public Response appsSearchV2(SearchCriteriaV2 criteria) {
 		Map<String, List<WfStatusEntity>> infos =null;
 		List<WfStatusEntity> wfStatusEntities = null;
 	    if(CollectionUtils.isEmpty(criteria.getDeptName())) {
@@ -797,11 +680,10 @@ public class WorkflowServiceImpl implements Workflowservice {
 		return response;
 	}
 
-	public Response applicationSearchOnApplicationIdGroup(String rootOrg, SearchCriteria criteria, boolean... isSearchEnabled) {
-		boolean searchEnabled = (isSearchEnabled.length < 1)?false:isSearchEnabled[0];
+	public Response applicationSearchOnApplicationIdGroup(SearchCriteria criteria, boolean... isSearchEnabled) {
+		boolean searchEnabled = isSearchEnabled.length >= 1 && isSearchEnabled[0];
 		Pageable pageable = getPageReqForApplicationSearch(criteria);
 		List<String> applicationIds = criteria.getApplicationIds();
-		Map<String, List<WfStatusEntity>> infos = null;
 		long totalRequestCount = 0;
 		if (CollectionUtils.isEmpty(applicationIds)) {
 			Page<String> applicationIdsPage = wfStatusRepo.getListOfDistinctApplicationUsingDept(criteria.getServiceName(),
@@ -809,51 +691,8 @@ public class WorkflowServiceImpl implements Workflowservice {
 			applicationIds = applicationIdsPage.getContent();
 			totalRequestCount = applicationIdsPage.getTotalElements();
 		}
-		List<WfStatusEntity> wfStatusEntities = null;
-		if (!StringUtils.isEmpty(criteria.getDeptName())) {
-			if (searchEnabled==true) {
-				if (Constants.BLENDED_PROGRAM_SERVICE_NAME.equalsIgnoreCase(criteria.getServiceName())) {
-					List<String> eligibleServiceNames = new ArrayList<>();
-					eligibleServiceNames.add(Constants.ONE_STEP_MDO_APPROVAL);
-					eligibleServiceNames.add(Constants.ONE_STEP_PC_APPROVAL);
-					eligibleServiceNames.add(Constants.TWO_STEP_MDO_AND_PC_APPROVAL);
-					eligibleServiceNames.add(Constants.TWO_STEP_PC_AND_MDO_APPROVAL);
-					eligibleServiceNames.add(Constants.BLENDED_PROGRAM_SERVICE_NAME);
-					wfStatusEntities = wfStatusRepo.findByServiceNameAndCurrentStatusAndDeptNameAndApplicationId(eligibleServiceNames, criteria.getApplicationStatus(), applicationIds,criteria.getDeptName());
-				} else {
-					Page<WfStatusEntity> paginatedWfStatusEntities = wfStatusRepo.findByServiceNameAndCurrentStatusAndDeptNamePaginatedList(criteria.getServiceName(), criteria.getApplicationStatus(), criteria.getDeptName(), pageable);
-					wfStatusEntities = paginatedWfStatusEntities.getContent();
-				}
-			} else {
-				wfStatusEntities = wfStatusRepo.findByServiceNameAndCurrentStatusAndDeptNameAndApplicationIdIn(
-						criteria.getServiceName(), criteria.getApplicationStatus(), criteria.getDeptName(), applicationIds);
-			}
-		} else {
-			if (Constants.BLENDED_PROGRAM_SERVICE_NAME.equalsIgnoreCase(criteria.getServiceName())) {
-				List<String> eligibleServiceNames = new ArrayList<>();
-				eligibleServiceNames.add(Constants.ONE_STEP_MDO_APPROVAL);
-				eligibleServiceNames.add(Constants.ONE_STEP_PC_APPROVAL);
-				eligibleServiceNames.add(Constants.TWO_STEP_MDO_AND_PC_APPROVAL);
-				eligibleServiceNames.add(Constants.TWO_STEP_PC_AND_MDO_APPROVAL);
-				eligibleServiceNames.add(Constants.BLENDED_PROGRAM_SERVICE_NAME);
-				wfStatusEntities = wfStatusRepo.findByServiceNameAndCurrentStatusAndApplicationId(eligibleServiceNames, criteria.getApplicationStatus(), applicationIds);
-			}else {
-				wfStatusEntities = wfStatusRepo.findByServiceNameAndCurrentStatusAndApplicationIdIn(
-						criteria.getServiceName(), criteria.getApplicationStatus(), applicationIds);
-			}
-		}
-		if (criteria.getServiceName().equalsIgnoreCase(Constants.BLENDED_PROGRAM_SERVICE_NAME)) {
-			infos = wfStatusEntities.stream().collect(Collectors.groupingBy(WfStatusEntity::getUserId));
-			if (StringUtil.isNotBlank(criteria.getUserId())) {
-				List<WfStatusEntity> matchedInfo = infos.get(criteria.getUserId());
-				infos.clear();
-				if (matchedInfo != null) {
-					infos.put(criteria.getUserId(), matchedInfo);
-				}
-			}
-		} else {
-			infos = wfStatusEntities.stream().collect(Collectors.groupingBy(WfStatusEntity::getApplicationId));
-		}
+		List<WfStatusEntity> wfStatusEntities = resolveWfStatusEntitiesForSearch(criteria, applicationIds, pageable, searchEnabled);
+		Map<String, List<WfStatusEntity>> infos = buildInfosMap(criteria, wfStatusEntities);
 		Response response = new Response();
 		response.put(Constants.MESSAGE, Constants.SUCCESSFUL);
 		response.put(Constants.DATA, infos);
@@ -862,8 +701,64 @@ public class WorkflowServiceImpl implements Workflowservice {
 		return response;
 	}
 
+	private List<WfStatusEntity> resolveWfStatusEntitiesForSearch(SearchCriteria criteria, List<String> applicationIds,
+			Pageable pageable, boolean searchEnabled) {
+		if (StringUtils.hasLength(criteria.getDeptName())) {
+			return resolveWfStatusEntitiesWithDept(criteria, applicationIds, pageable, searchEnabled);
+		}
+		return resolveWfStatusEntitiesWithoutDept(criteria, applicationIds);
+	}
+
+	private List<WfStatusEntity> resolveWfStatusEntitiesWithDept(SearchCriteria criteria, List<String> applicationIds,
+			Pageable pageable, boolean searchEnabled) {
+		if (!searchEnabled) {
+			return wfStatusRepo.findByServiceNameAndCurrentStatusAndDeptNameAndApplicationIdIn(
+					criteria.getServiceName(), criteria.getApplicationStatus(), criteria.getDeptName(), applicationIds);
+		}
+		if (Constants.BLENDED_PROGRAM_SERVICE_NAME.equalsIgnoreCase(criteria.getServiceName())) {
+			List<String> eligibleServiceNames = buildBlendedProgramEligibleServiceNames();
+			return wfStatusRepo.findByServiceNameAndCurrentStatusAndDeptNameAndApplicationId(eligibleServiceNames, criteria.getApplicationStatus(), applicationIds,criteria.getDeptName());
+		}
+		Page<WfStatusEntity> paginatedWfStatusEntities = wfStatusRepo.findByServiceNameAndCurrentStatusAndDeptNamePaginatedList(criteria.getServiceName(), criteria.getApplicationStatus(), criteria.getDeptName(), pageable);
+		return paginatedWfStatusEntities.getContent();
+	}
+
+	private List<WfStatusEntity> resolveWfStatusEntitiesWithoutDept(SearchCriteria criteria, List<String> applicationIds) {
+		if (Constants.BLENDED_PROGRAM_SERVICE_NAME.equalsIgnoreCase(criteria.getServiceName())) {
+			List<String> eligibleServiceNames = buildBlendedProgramEligibleServiceNames();
+			return wfStatusRepo.findByServiceNameAndCurrentStatusAndApplicationId(eligibleServiceNames, criteria.getApplicationStatus(), applicationIds);
+		}
+		return wfStatusRepo.findByServiceNameAndCurrentStatusAndApplicationIdIn(
+				criteria.getServiceName(), criteria.getApplicationStatus(), applicationIds);
+	}
+
+	private List<String> buildBlendedProgramEligibleServiceNames() {
+		List<String> eligibleServiceNames = new ArrayList<>();
+		eligibleServiceNames.add(Constants.ONE_STEP_MDO_APPROVAL);
+		eligibleServiceNames.add(Constants.ONE_STEP_PC_APPROVAL);
+		eligibleServiceNames.add(Constants.TWO_STEP_MDO_AND_PC_APPROVAL);
+		eligibleServiceNames.add(Constants.TWO_STEP_PC_AND_MDO_APPROVAL);
+		eligibleServiceNames.add(Constants.BLENDED_PROGRAM_SERVICE_NAME);
+		return eligibleServiceNames;
+	}
+
+	private Map<String, List<WfStatusEntity>> buildInfosMap(SearchCriteria criteria, List<WfStatusEntity> wfStatusEntities) {
+		if (!criteria.getServiceName().equalsIgnoreCase(Constants.BLENDED_PROGRAM_SERVICE_NAME)) {
+			return wfStatusEntities.stream().collect(Collectors.groupingBy(WfStatusEntity::getApplicationId));
+		}
+		Map<String, List<WfStatusEntity>> infos = wfStatusEntities.stream().collect(Collectors.groupingBy(WfStatusEntity::getUserId));
+		if (StringUtil.isNotBlank(criteria.getUserId())) {
+			List<WfStatusEntity> matchedInfo = infos.get(criteria.getUserId());
+			infos.clear();
+			if (matchedInfo != null) {
+				infos.put(criteria.getUserId(), matchedInfo);
+			}
+		}
+		return infos;
+	}
+
 	private String getDepartmentDetails(HashMap<String, Object> updatedDeptvalue) {
-		HashMap<String, String> toValue = (HashMap<String, String>) updatedDeptvalue.get("toValue");
+		HashMap<String, String> toValue = (HashMap<String, String>) updatedDeptvalue.get(Constants.TO_VALUE);
 		return toValue.get("departmentName").isEmpty() ? "" : toValue.get("departmentName");
 	}
 
@@ -885,11 +780,11 @@ public class WorkflowServiceImpl implements Workflowservice {
 		};
 		Map<String,Object> toValuesMap = new HashMap<>();
 		for (String fields : updatedFieldValues) {
-			if (!StringUtils.isEmpty(fields)) {
+			if (StringUtils.hasLength(fields)) {
 				try {
 					List<HashMap<String, Object>> values = mapper.readValue(fields, typeRef);
 					for (HashMap<String, Object> wffieldReq : values) {
-						HashMap<String, Object> toValueMap = (HashMap<String, Object>) wffieldReq.get("toValue");
+						HashMap<String, Object> toValueMap = (HashMap<String, Object>) wffieldReq.get(Constants.TO_VALUE);
 						toValuesMap.put(toValueMap.entrySet().iterator().next().getKey(),toValueMap.entrySet().iterator().next().getValue());
 					}
 				} catch (IOException e) {
@@ -907,51 +802,13 @@ public class WorkflowServiceImpl implements Workflowservice {
 
 	public WorkFlowModel getWorkFlowConfig(String serviceName) {
 		try {
-			Map<String, Object> wfConfig = new HashMap<>();
 			StringBuilder uri = new StringBuilder();
-			switch (serviceName) {
-				case Constants.PROFILE_SERVICE_NAME:
-					uri.append(configuration.getLmsServiceHost() + configuration.getProfileServiceConfigPath());
-					break;
-				case Constants.USER_REGISTRATION_SERVICE_NAME:
-					uri.append(configuration.getLmsServiceHost() + configuration.getUserRegistrationServiceConfigPath());
-					break;
-				case Constants.POSITION_SERVICE_NAME:
-					uri.append(configuration.getLmsServiceHost() + configuration.getPositionServiceConfigPath());
-					break;
-				case Constants.ORGANISATION_SERVICE_NAME:
-					uri.append(configuration.getLmsServiceHost() + configuration.getOrgServiceConfigPath());
-					break;
-				case Constants.DOMAIN_SERVICE_NAME:
-					uri.append(configuration.getLmsServiceHost() + configuration.getDomainServiceConfigPath());
-					break;
-				case Constants.BLENDED_PROGRAM_SERVICE_NAME:
-					uri.append(configuration.getLmsServiceHost() + configuration.getBlendedProgramServicePath());
-					break;
-				case Constants.ONE_STEP_PC_APPROVAL:
-					uri.append(configuration.getLmsServiceHost()).append(configuration.getMultilevelBPEnrolEndPoint()).append(Constants.ONE_STEP_PC_APPROVAL);
-					break;
-				case Constants.ONE_STEP_MDO_APPROVAL:
-					uri.append(configuration.getLmsServiceHost()).append(configuration.getMultilevelBPEnrolEndPoint()).append(Constants.ONE_STEP_MDO_APPROVAL);
-					break;
-				case Constants.TWO_STEP_MDO_AND_PC_APPROVAL:
-					uri.append(configuration.getLmsServiceHost()).append(configuration.getMultilevelBPEnrolEndPoint()).append(Constants.TWO_STEP_MDO_AND_PC_APPROVAL);
-					break;
-				case Constants.TWO_STEP_PC_AND_MDO_APPROVAL:
-					uri.append(configuration.getLmsServiceHost()).append(configuration.getMultilevelBPEnrolEndPoint()).append(Constants.TWO_STEP_PC_AND_MDO_APPROVAL);
-					break;
-				case Constants.AI_ASSESSMENT_SERVICE_NAME:
-					uri.append(configuration.getLmsServiceHost()).append(configuration.getLmsServiceConfigPath()).append(Constants.ONE_STEP_SPV_APPROVAL);
-					break;
-				default:
-					break;
+			WorkflowHelperUtil.appendBaseWorkflowConfigUri(configuration, uri, serviceName);
+			WorkflowHelperUtil.appendMultilevelEnrolConfigUri(configuration, uri, serviceName);
+			if (Constants.AI_ASSESSMENT_SERVICE_NAME.equals(serviceName)) {
+				uri = new StringBuilder(configuration.getLmsServiceHost()).append(configuration.getLmsServiceConfigPath()).append(Constants.ONE_STEP_SPV_APPROVAL);
 			}
-			wfConfig = (Map<String, Object>) requestServiceImpl.fetchResultUsingGet(uri);
-			Map<String, Object> result = (Map<String, Object>) wfConfig.get(Constants.RESULT);
-			Map<String, Object> response = (Map<String, Object>) result.get(Constants.RESPONSE);
-			Map<String,Object> wfStates = mapper.readValue((String) response.get(Constants.VALUE),Map.class);
-			WorkFlowModel workFlowModel = mapper.convertValue(wfStates, new TypeReference<WorkFlowModel>(){});
-			return workFlowModel;
+			return WorkflowHelperUtil.fetchAndParseWorkFlowConfig(requestServiceImpl, mapper, uri);
 		} catch (Exception e) {
 			log.error("Exception occurred while getting work flow config details!");
 			throw new ApplicationException(Constants.WORKFLOW_PARSING_ERROR_MESSAGE, e);
@@ -989,7 +846,7 @@ public class WorkflowServiceImpl implements Workflowservice {
 		String applicationId = criteria.getApplicationIds().get(0);
 		List<WfStatusCountDTO> statusCountDTOs;
 		if(localCache.get(applicationId) != null){
-		 statusCountDTOs = (List<WfStatusCountDTO>)localCache.get(applicationId);
+		 statusCountDTOs = localCache.get(applicationId);
 		}
 	    else {
 			List<Object[]> resultSet = wfStatusRepo.findStatusCountByApplicationId(criteria.getApplicationIds());
@@ -1031,7 +888,7 @@ public class WorkflowServiceImpl implements Workflowservice {
 				}
 			}
 			Integer numOfUpdatedRecords = wfStatusRepo.updatePendingRequestsToNewMDO(userId, serviceName, currentStatus, newDeptName);
-			log.info(String.format("The number of records updated for user: %s is %d", userId, numOfUpdatedRecords));
+			log.info("The number of records updated for user: {} is {}", userId, numOfUpdatedRecords);
 			response.put(Constants.MESSAGE, Constants.SUCCESSFUL);
 			response.put(Constants.STATUS, HttpStatus.OK);
 		} catch (Exception e) {
@@ -1045,29 +902,43 @@ public class WorkflowServiceImpl implements Workflowservice {
 		return response;
 	}
 
+	private record UserIdAndRootOrg(String userId, String rootOrgId) {
+	}
+
+	private UserIdAndRootOrg resolveUserAndRootOrgForBulkUpdate(String userAuthToken, SBApiResponse response,
+			String invalidTokenLogMsg, String userNotFoundErrorFormat) {
+		String userId = accessTokenValidator.fetchUserIdFromAccessToken(userAuthToken);
+		if (!StringUtils.hasLength(userId)) {
+			setErrorData(response, INVALID_USER_TOKEN);
+			response.setResponseCode(HttpStatus.BAD_REQUEST);
+			log.error(invalidTokenLogMsg);
+			return null;
+		}
+		Map<String, Object> propertyMap = new HashMap<>();
+		propertyMap.put(Constants.ID, userId);
+		List<Map<String, Object>> userDetails = cassandraOperation.getRecordsByProperties(
+				Constants.KEYSPACE_SUNBIRD, Constants.USER_TABLE, propertyMap, Arrays.asList(Constants.ROOT_ORG_ID));
+
+		if (userDetails.isEmpty()) {
+			setErrorData(response, String.format(userNotFoundErrorFormat, userId));
+			log.error(RECORD_NOT_FOUND_LOG_PREFIX + Constants.USER_TABLE + Constants.DB_TABLE_NAME);
+			return null;
+		}
+		String rootOrgId = (String) userDetails.get(0).get(Constants.USER_ROOT_ORG_ID);
+		return new UserIdAndRootOrg(userId, rootOrgId);
+	}
+
 	public SBApiResponse getBulkUpdateStatus(String userAuthToken) {
 		SBApiResponse response = ProjectUtil.createDefaultResponse(Constants.API_USER_BULK_UPDATE_STATUS);
 		try {
-			String userId = accessTokenValidator.fetchUserIdFromAccessToken(userAuthToken);
-			if (StringUtils.isEmpty(userId)) {
-				setErrorData(response, "Invalid User Token");
-				response.setResponseCode(HttpStatus.BAD_REQUEST);
-				log.error("Failed to get uploaded file status. Error: Invalid user token");
+			UserIdAndRootOrg resolution = resolveUserAndRootOrgForBulkUpdate(userAuthToken, response,
+					"Failed to get uploaded file status. Error: Invalid user token",
+					"Failed to get uploaded file status. Error: User not found for Id: %s");
+			if (resolution == null) {
 				return response;
 			}
 			Map<String, Object> propertyMap = new HashMap<>();
-			propertyMap.put(Constants.ID, userId);
-			List<Map<String, Object>> userDetails = cassandraOperation.getRecordsByProperties(
-					Constants.KEYSPACE_SUNBIRD, Constants.USER_TABLE, propertyMap, Arrays.asList(Constants.ROOT_ORG_ID));
-			
-			if (userDetails.isEmpty()) {
-				setErrorData(response, String.format("Failed to get uploaded file status. Error: User not found for Id: %s", userId));
-				log.error("Record not found in :" + Constants.USER_TABLE + Constants.DB_TABLE_NAME);
-				return response;
-			}
-			String rootOrgId = (String) userDetails.get(0).get(Constants.USER_ROOT_ORG_ID);
-			propertyMap.clear();
-			propertyMap.put(Constants.ROOT_ORG_ID, rootOrgId);
+			propertyMap.put(Constants.ROOT_ORG_ID, resolution.rootOrgId());
 			List<Map<String, Object>> bulkUpdateDetails = cassandraOperation.getRecordsByProperties(
 					Constants.KEYSPACE_SUNBIRD,
 					Constants.TABLE_USER_BULK_UPDATE,
@@ -1080,7 +951,7 @@ public class WorkflowServiceImpl implements Workflowservice {
 		} catch (Exception e) {
 			log.error("An Exception Occurred", e);
 			setErrorData(response,
-					String.format("Failed to get records from user_bulk_update table. Error: ", e.getMessage()));
+					String.format("Failed to get records from user_bulk_update table. Error: %s", e.getMessage()));
 		}
 		return response;
 	}
@@ -1088,30 +959,19 @@ public class WorkflowServiceImpl implements Workflowservice {
 	public SBApiResponse workflowBulkUpdateTransition(String userAuthToken, MultipartFile mFile) {
 		SBApiResponse response = ProjectUtil.createDefaultResponse(Constants.API_USER_BULK_UPDATE);
 		try {
-			String userId = accessTokenValidator.fetchUserIdFromAccessToken(userAuthToken);
-			if (StringUtils.isEmpty(userId)) {
-				setErrorData(response, "Invalid User Token");
-				response.setResponseCode(HttpStatus.BAD_REQUEST);
-				log.error("Failed to process bulk update. Error: Invalid user token");
+			UserIdAndRootOrg resolution = resolveUserAndRootOrgForBulkUpdate(userAuthToken, response,
+					"Failed to process bulk update. Error: Invalid user token",
+					"Failed to upload file. Error: User not found for Id: %s");
+			if (resolution == null) {
 				return response;
 			}
-			Map<String, Object> propertyMap = new HashMap<>();
-			propertyMap.put(Constants.ID, userId);
-			List<Map<String, Object>> userDetails = cassandraOperation.getRecordsByProperties(
-					Constants.KEYSPACE_SUNBIRD, Constants.USER_TABLE, propertyMap, Arrays.asList(Constants.ROOT_ORG_ID));
-			
-			if (userDetails.isEmpty()) {
-				setErrorData(response, String.format("Failed to upload file. Error: User not found for Id: %s", userId));
-				log.error("Record not found in :" + Constants.USER_TABLE + Constants.DB_TABLE_NAME);
-				return response;
-			}
-
-			String rootOrgId = (String) userDetails.get(0).get(Constants.USER_ROOT_ORG_ID);
+			String userId = resolution.userId();
+			String rootOrgId = resolution.rootOrgId();
 
 			SBApiResponse uploadResponse = storageService.uploadFile(mFile, configuration.getUserBulkUpdateFolderName(), configuration.getWorkflowCloudContainerName());
 			if (!HttpStatus.OK.equals(uploadResponse.getResponseCode())) {
 				setErrorData(response, String.format("Failed to upload file. Error: %s",
-						(String) uploadResponse.getParams().getErrmsg()));
+						uploadResponse.getParams().getErrmsg()));
 				log.error("Failed to upload the given file.");
 				return response;
 			}
@@ -1139,7 +999,7 @@ public class WorkflowServiceImpl implements Workflowservice {
 		} catch(Exception e){
 			log.error("Failed to process bulk upload request. Exception: ", e);
 			setErrorData(response,
-					String.format("Failed to process user bulk upload request. Error: ", e.getMessage()));
+					String.format("Failed to process user bulk upload request. Error: %s", e.getMessage()));
 		}
 		return response;
 	}
@@ -1192,8 +1052,8 @@ public class WorkflowServiceImpl implements Workflowservice {
 			log.info("starting downloadBulkUploadFile function");
 			headers.add(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + fileName + "\"");
             headers.setContentType(MediaType.APPLICATION_OCTET_STREAM);
-			Path filePath = Paths.get(String.format("%s/%s", Constants.LOCAL_BASE_PATH, fileName));
-			String strFilePath = Constants.LOCAL_BASE_PATH + fileName;
+			Path filePath = Paths.get(String.format("%s/%s", configuration.getLocalBasePath(), fileName));
+			String strFilePath = configuration.getLocalBasePath() + fileName;
 			File file = new File(strFilePath);
 			InputStreamResource fileStream = new InputStreamResource(new FileInputStream(file));
 			return ResponseEntity.ok()
@@ -1219,7 +1079,7 @@ public class WorkflowServiceImpl implements Workflowservice {
 		response.put(Constants.MESSAGE, Constants.SUCCESSFUL);
 		try {
 			List<Object[]> updatedFieldValues = null;
-			if (!StringUtils.isEmpty(criteria.getApplicationStatus())) {
+			if (StringUtils.hasLength(criteria.getApplicationStatus())) {
 				updatedFieldValues = wfStatusRepo.findWfFieldsForUserV2(criteria.getServiceName(), criteria.getApplicationStatus(), wid);
 			} else {
 				updatedFieldValues = wfStatusRepo.findWfFieldsForUserV2(criteria.getServiceName(), wid);
@@ -1233,7 +1093,7 @@ public class WorkflowServiceImpl implements Workflowservice {
 					List<HashMap<String, Object>> values = mapper.readValue((String) fields[0], typeRef);
 					for (HashMap<String, Object> wffieldReq : values) {
 						Map<String, Object> resultData = new LinkedHashMap<>();
-						HashMap<String, Object> toValueMap = (HashMap<String, Object>) wffieldReq.get("toValue");
+						HashMap<String, Object> toValueMap = (HashMap<String, Object>) wffieldReq.get(Constants.TO_VALUE);
 						resultData.put("wfId", fields[1]);
 						resultData.put(toValueMap.entrySet().iterator().next().getKey(), toValueMap.entrySet().iterator().next().getValue());
 						resultData.put(Constants.COMMENT, fields[2]);
@@ -1259,96 +1119,45 @@ public class WorkflowServiceImpl implements Workflowservice {
 			TypeReference<List<Map<String, Object>>> typeRef = new TypeReference<List<Map<String, Object>>>() {
 			};
 			for (Map<String, Object> userData : userDataList) {
-				List<WfStatusEntity> wfInfoList = (List<WfStatusEntity>) userData.get("wfInfo");
+				List<WfStatusEntity> wfInfoList = (List<WfStatusEntity>) userData.get(Constants.WF_INFO);
 				for (WfStatusEntity wfStatusEntity : wfInfoList) {
-					List<Map<String, Object>> valuesList;
-					valuesList = mapper.readValue(wfStatusEntity.getUpdateFieldValues(), typeRef);
-					for (Map<String, Object> value : valuesList) {
-						if (!value.containsKey(Constants.TO_VALUE))
-							continue;
-						Map<String, Object> toValue = (Map<String, Object>) value.get(Constants.TO_VALUE);
-						Optional<Map.Entry<String, Object>> fieldKeyOpt = toValue.entrySet().stream().findFirst();
-						String updateFieldKey = null;
-						if (fieldKeyOpt.isPresent()) {
-							updateFieldKey = fieldKeyOpt.get().getKey();
-						}
-						if (Constants.NAME.equalsIgnoreCase(updateFieldKey)) {
-							wfStatusEntity.setOrgTansferRequest(true);
-						}
-					}
+					markOrgTransferIfNameChanged(wfStatusEntity, typeRef);
 				}
 			}
 		} catch (Exception e) {
 			log.error("An Error Occurred while fetching details", e);
-			response.put(Constants.DATA, Collections.EMPTY_LIST);
+			response.put(Constants.DATA, Collections.emptyList());
 			response.put(Constants.COUNT, 0);
 			response.put(Constants.MESSAGE, "Exception occurred while fetching requested fields for approval");
 			response.put(Constants.STATUS, Constants.FAILED);
 		}
 	}
 
-	public SBApiResponse workflowBulkUpdateTransitionV1(String userAuthToken, MultipartFile mFile) {
-		SBApiResponse response = ProjectUtil.createDefaultResponse(Constants.API_USER_BULK_UPDATE);
-		try {
-			String userId = accessTokenValidator.fetchUserIdFromAccessToken(userAuthToken);
-			if (StringUtils.isEmpty(userId)) {
-				setErrorData(response, "Invalid User Token");
-				response.setResponseCode(HttpStatus.BAD_REQUEST);
-				log.error("Failed to process bulk update. Error: Invalid user token");
-				return response;
+	private void markOrgTransferIfNameChanged(WfStatusEntity wfStatusEntity,
+			TypeReference<List<Map<String, Object>>> typeRef) throws IOException {
+		List<Map<String, Object>> valuesList = mapper.readValue(wfStatusEntity.getUpdateFieldValues(), typeRef);
+		for (Map<String, Object> value : valuesList) {
+			if (!value.containsKey(Constants.TO_VALUE))
+				continue;
+			Map<String, Object> toValue = (Map<String, Object>) value.get(Constants.TO_VALUE);
+			Optional<Map.Entry<String, Object>> fieldKeyOpt = toValue.entrySet().stream().findFirst();
+			String updateFieldKey = null;
+			if (fieldKeyOpt.isPresent()) {
+				updateFieldKey = fieldKeyOpt.get().getKey();
 			}
-			Map<String, Object> propertyMap = new HashMap<>();
-			propertyMap.put(Constants.ID, userId);
-			List<Map<String, Object>> userDetails = cassandraOperation.getRecordsByProperties(
-					Constants.KEYSPACE_SUNBIRD, Constants.USER_TABLE, propertyMap, Arrays.asList(Constants.ROOT_ORG_ID));
-
-			if (userDetails.isEmpty()) {
-				setErrorData(response, String.format("Failed to upload file. Error: User not found for Id: %s", userId));
-				log.error("Record not found in :" + Constants.USER_TABLE + Constants.DB_TABLE_NAME);
-				return response;
+			if (Constants.NAME.equalsIgnoreCase(updateFieldKey)) {
+				wfStatusEntity.setOrgTansferRequest(true);
 			}
-
-			String rootOrgId = (String) userDetails.get(0).get(Constants.USER_ROOT_ORG_ID);
-
-			SBApiResponse uploadResponse = storageService.uploadFile(mFile, configuration.getUserBulkUpdateFolderName(), configuration.getWorkflowCloudContainerName());
-			if (!HttpStatus.OK.equals(uploadResponse.getResponseCode())) {
-				setErrorData(response, String.format("Failed to upload file. Error: %s",
-						(String) uploadResponse.getParams().getErrmsg()));
-				log.error("Failed to upload the given file.");
-				return response;
-			}
-
-			Map<String, Object> uploadedFileDetails = new HashMap<>();
-			uploadedFileDetails.put(Constants.ROOT_ORG_ID, rootOrgId);
-			uploadedFileDetails.put(Constants.IDENTIFIER, UUID.randomUUID().toString());
-			uploadedFileDetails.put(Constants.FILE_NAME, uploadResponse.getResult().get(Constants.NAME));
-			uploadedFileDetails.put(Constants.FILE_PATH, uploadResponse.getResult().get(Constants.URL));
-			uploadedFileDetails.put(Constants.CREATED_BY, userId);
-			uploadedFileDetails.put(Constants.DATE_CREATED_ON, Instant.now());
-			uploadedFileDetails.put(Constants.STATUS, Constants.INITIATED_CAPITAL);
-			uploadedFileDetails.put(Constants.COMMENT, "");
-
-			Response insertionResponse = cassandraOperation.insertRecord(Constants.KEYSPACE_SUNBIRD, Constants.TABLE_USER_BULK_UPDATE, uploadedFileDetails);
-			if (!Constants.SUCCESS.equalsIgnoreCase((String)insertionResponse.get("STATUS"))) {
-				setErrorData(uploadResponse, "Failed to insert the upload file details.");
-				log.error("Failed to update database with user bulk upload file details.");
-				return response;
-			}
-			kafkaProducer.push(configuration.getUserBulkUpdateTopic(), uploadedFileDetails);
-			response.getParams().setStatus(Constants.SUCCESSFUL);
-			response.setResponseCode(HttpStatus.OK);
-			response.getResult().putAll(uploadedFileDetails);
-		} catch(Exception e){
-			log.error("Failed to process bulk upload request. Exception: ", e);
-			setErrorData(response,
-					String.format("Failed to process user bulk upload request. Error: ", e.getMessage()));
 		}
-		return response;
+	}
+
+	public SBApiResponse workflowBulkUpdateTransitionV1(String userAuthToken, MultipartFile mFile) {
+		return workflowBulkUpdateTransition(userAuthToken, mFile);
 	}
 
 	@Override
-	public ResponseEntity<?> downloadPendingRequestFile(String userAuthToken) {
-		ResponseEntity<?> responseEntity;
+	public ResponseEntity<Object> downloadPendingRequestFile(String userAuthToken) {
+		ResponseEntity<Object> responseEntity;
 		try {
 			Set<String> userIdSet = new HashSet<>();
 			String mdoUserId = accessTokenValidator.fetchUserIdFromAccessToken(userAuthToken);
@@ -1364,31 +1173,8 @@ public class WorkflowServiceImpl implements Workflowservice {
 				return this.getNoPendingRequestAvailableResponse(Constants. NO_PENDING_REQUEST_AVAILABLE_MESSAGE);
 			}
 			userIdSet.clear();
-			for (WfStatusEntity wfStatusEntity : pendingRequestsEntityList) {
-				ObjectMapper objectMapper = new ObjectMapper();
-				List<Map<String, Object>> valuesToBeUpdate = objectMapper.readValue(wfStatusEntity.getUpdateFieldValues(), new TypeReference<List<Map<String, Object>>>() {
-				});
-				List<Map<String, Object>> pendingRequestList;
-				for(Map<String, Object> valueToUpdate : valuesToBeUpdate){
-					if(valueToUpdate.containsKey(Constants.TO_VALUE)){
-						Map<String, Object> updateKeyValue = (Map<String, Object>) valueToUpdate.get(Constants.TO_VALUE);
-						String keyToUpdate = updateKeyValue.keySet().stream().findFirst().get();
-						if(Constants.DESIGNATION.equalsIgnoreCase(keyToUpdate) || Constants.GROUP.equalsIgnoreCase(keyToUpdate)){
-							userIdSet.add(wfStatusEntity.getUserId());
-							if(allPendingRequest.containsKey(wfStatusEntity.getUserId())) {
-								pendingRequestList = (List<Map<String, Object>>) allPendingRequest.get(wfStatusEntity.getUserId());
-								pendingRequestList.add(updateKeyValue);
-								allPendingRequest.put(wfStatusEntity.getUserId(), pendingRequestList);
-							} else {
-								pendingRequestList = new ArrayList<>();
-								pendingRequestList.add(updateKeyValue);
-								allPendingRequest.put(wfStatusEntity.getUserId(), pendingRequestList);
-							}
-						}
-					}
-				}
-			}
-			String csvFilePath = "/tmp/pendingRequest.csv";
+			collectPendingDesignationOrGroupRequests(pendingRequestsEntityList, allPendingRequest, userIdSet);
+			String csvFilePath = configuration.getLocalBasePath() + "pendingRequest.csv";
 			Map<String, Object> allUserDetails;
 			if (CollectionUtils.isEmpty(userIdSet)) {
 				return this.getNoPendingRequestAvailableResponse(Constants.NO_PENDING_REQUEST_AVAILABLE_MESSAGE);
@@ -1403,9 +1189,50 @@ public class WorkflowServiceImpl implements Workflowservice {
 			responseEntity = this.preparePendingRequestFileResponse(csvFilePath, allUserDetails.size());
 		} catch (Exception e) {
 			log.error("An error occurred while downloading file with pending requests", e);
-			responseEntity =  ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).build();
+			responseEntity =  ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).<Object>build();
 		}
 		return responseEntity;
+	}
+
+	private void collectPendingDesignationOrGroupRequests(List<WfStatusEntity> pendingRequestsEntityList,
+			Map<String, Object> allPendingRequest, Set<String> userIdSet) throws IOException {
+		ObjectMapper objectMapper = new ObjectMapper();
+		for (WfStatusEntity wfStatusEntity : pendingRequestsEntityList) {
+			List<Map<String, Object>> valuesToBeUpdate = objectMapper.readValue(wfStatusEntity.getUpdateFieldValues(), new TypeReference<List<Map<String, Object>>>() {
+			});
+			for (Map<String, Object> valueToUpdate : valuesToBeUpdate) {
+				addPendingRequestIfApplicable(wfStatusEntity, valueToUpdate, allPendingRequest, userIdSet);
+			}
+		}
+	}
+
+	private void addPendingRequestIfApplicable(WfStatusEntity wfStatusEntity, Map<String, Object> valueToUpdate,
+			Map<String, Object> allPendingRequest, Set<String> userIdSet) {
+		if (!valueToUpdate.containsKey(Constants.TO_VALUE)) {
+			return;
+		}
+		Map<String, Object> updateKeyValue = (Map<String, Object>) valueToUpdate.get(Constants.TO_VALUE);
+		Optional<String> firstKey = updateKeyValue.keySet().stream().findFirst();
+		if (!firstKey.isPresent()) {
+			return;
+		}
+		String keyToUpdate = firstKey.get();
+		if (!(Constants.DESIGNATION.equalsIgnoreCase(keyToUpdate) || Constants.GROUP.equalsIgnoreCase(keyToUpdate))) {
+			return;
+		}
+		userIdSet.add(wfStatusEntity.getUserId());
+		List<Map<String, Object>> pendingRequestList;
+		if (allPendingRequest.containsKey(wfStatusEntity.getUserId())) {
+			pendingRequestList = (List<Map<String, Object>>) allPendingRequest.get(wfStatusEntity.getUserId());
+		} else {
+			pendingRequestList = new ArrayList<>();
+		}
+		pendingRequestList.add(updateKeyValue);
+		allPendingRequest.put(wfStatusEntity.getUserId(), pendingRequestList);
+	}
+
+	private record ApplicationIdResolution(List<String> applicationIds, long totalSearchCount,
+			long totalResponseCount, Response errorResponse) {
 	}
 
 	@Override
@@ -1417,100 +1244,29 @@ public class WorkflowServiceImpl implements Workflowservice {
 				return applicationsSearch(rootOrg, org, criteria);
 			}
 
-			long totalSearchCount = 0;
-			long totalResponseCount = 0;
 			Pageable pageable = getPageReqForApplicationSearch(criteria);
-			List<String> applicationIds = criteria.getApplicationIds();
-			List<Map<String, Object>> userProfiles = new ArrayList<Map<String, Object>>();
-			Map<String, Object> userInfoMap = new HashMap<String, Object>();
-			if (StringUtil.isNotBlank(criteria.getQuery())
-					&& criteria.getServiceName().equals(Constants.PROFILE_SERVICE_NAME)) {
-				if (StringUtil.isBlank(rootOrgId) && criteria.getRequestType() != null
-						&& (criteria.getRequestType().contains(Constants.GROUP_CHANGE)
-								|| criteria.getRequestType().contains(Constants.DESIGNATION_CHANGE))) {
-					response.setResponseCode(HttpStatus.BAD_REQUEST);
-					response.put(Constants.MESSAGE, Constants.ROOT_ORG_ERROR_MESSAGE);
-					response.put(Constants.STATUS, HttpStatus.BAD_REQUEST);
-					return response;
-				}
-				if(CollectionUtils.isEmpty(applicationIds)) {
-					applicationIds = new ArrayList<String>();
-				}
-				totalSearchCount = eServiceManager.searchUsers(criteria.getQuery(), (int) pageable.getOffset(),
-						pageable.getPageSize(), userInfoMap, criteria.getDeptName(),
-						criteria.getRequestType());
-				applicationIds = new ArrayList<String>(userInfoMap.keySet());
-				log.info(
-						"ES returns {} number of userId for search using query: {}, departmentName: {} and requestTypes: {}",
-						userInfoMap.size(), criteria.getQuery(), criteria.getDeptName(),
-						criteria.getRequestType().toString());
-			} else if (CollectionUtils.isEmpty(applicationIds)) {
-				Page<String> applicationIdsPage = null;
-				if (criteria.getRequestType().contains(Constants.ORG_TRANSFER_REQUEST)) {
-					totalResponseCount = wfStatusRepo.getCountOfDistinctUserIdsUsingServiceAndRequestTypeAndStatus(
-							criteria.getServiceName(), criteria.getApplicationStatus(), criteria.getDeptName(),
-							criteria.getRequestType());
-					applicationIdsPage = wfStatusRepo.getListOfDistinctUserIdsUsingRequestType(
-							criteria.getServiceName(), criteria.getApplicationStatus(), criteria.getDeptName(),
-							criteria.getRequestType(), pageable);
-				} else {
-					totalResponseCount = wfStatusRepo.getCountOfDistinctUserIdForProfileApproval(
-							criteria.getServiceName(), criteria.getApplicationStatus(), criteria.getDeptName(),
-							criteria.getRequestType(), Constants.ORG_TRANSFER_REQUEST);
-					applicationIdsPage = wfStatusRepo.getListOfDistinctUserIdsUsingRequestTypeForProfileApproval(
-							criteria.getServiceName(), criteria.getApplicationStatus(), criteria.getDeptName(),
-							criteria.getRequestType(), Constants.ORG_TRANSFER_REQUEST, pageable);
-				}
-				applicationIds = applicationIdsPage.getContent();
+			Map<String, Object> userInfoMap = new HashMap<>();
+			ApplicationIdResolution resolution = resolveApplicationIdsForApproval(criteria, rootOrgId, pageable, userInfoMap);
+			if (resolution.errorResponse() != null) {
+				return resolution.errorResponse();
 			}
+			List<String> applicationIds = resolution.applicationIds();
+			long totalResponseCount = resolution.totalResponseCount();
 
 			List<WfStatusEntity> wfStatusEntities = new ArrayList<>();
-			if (!StringUtils.isEmpty(criteria.getDeptName()) && !CollectionUtils.isEmpty(applicationIds)) {
+			if (StringUtils.hasLength(criteria.getDeptName()) && !CollectionUtils.isEmpty(applicationIds)) {
 				wfStatusEntities = wfStatusRepo.findByServiceNameAndCurrentStatusAndDeptNameAndUserIdInAndRequestTypeIn(
 						criteria.getServiceName(), criteria.getApplicationStatus(), criteria.getDeptName(), applicationIds, criteria.getRequestType());
 			}
 
-			if (StringUtil.isNotBlank(criteria.getQuery())) {
-				List<Map<String, Object>> esUserProfiles = new ArrayList<Map<String, Object>>();
-				// If query is present - we already searched the ES and got the details. Just
-				// add the wf details and return the data.
-				Map<String, List<WfStatusEntity>> wfInfos = wfStatusEntities.stream()
-						.collect(Collectors.groupingBy(WfStatusEntity::getApplicationId));
-
-				for (Map.Entry<String, List<WfStatusEntity>> wfStatusEntity : wfInfos.entrySet()) {
-					HashMap<String, Object> responseMap = new HashMap<>();
-					responseMap.put(Constants.WF_INFO, wfStatusEntity.getValue());
-					responseMap.put(Constants.USER_INFO, userInfoMap.get(wfStatusEntity.getKey()));
-					esUserProfiles.add(responseMap);
-				}
-				userProfiles = esUserProfiles.stream()
-					.sorted((profile1, profile2) -> {
-						Map<String, Object> userInfo1 = (Map<String, Object>) profile1.get(Constants.USER_INFO);
-						Map<String, Object> userInfo2 = (Map<String, Object>) profile2.get(Constants.USER_INFO);
-
-						float searchScore1 = (float) userInfo1.get(Constants.SEARCH_SCORE);
-						float searchScore2 = (float) userInfo2.get(Constants.SEARCH_SCORE);
-
-						return Float.compare(searchScore2, searchScore1);
-					})
-					.collect(Collectors.toList());
-			} else {
-				userProfiles = CollectionUtils.isEmpty(wfStatusEntities) ?
-						Collections.emptyList() :
-						userProfileWfService.enrichUserData(wfStatusEntities.stream().collect(Collectors.groupingBy(WfStatusEntity::getApplicationId)), rootOrg);
-
-				if (criteria.getSortBy() != null && !criteria.getSortBy().isEmpty()) {
-					log.info("sortBy invoked {}", userProfiles);
-					userProfiles = sortDataByCriteria(userProfiles, criteria);
-				}
-			}
+			List<Map<String, Object>> userProfiles = buildUserProfilesForApproval(criteria, wfStatusEntities, userInfoMap, rootOrg);
 
 			response.put(Constants.MESSAGE, Constants.SUCCESSFUL);
 			response.put(Constants.DATA, userProfiles);
 			response.put(Constants.STATUS, HttpStatus.OK);
 			if (StringUtil.isNotBlank(criteria.getQuery())) {
 				//If search query is present -- we need to return what is the count for search
-				totalResponseCount = totalSearchCount;
+				totalResponseCount = resolution.totalSearchCount();
 			}
 			response.put(Constants.COUNT, totalResponseCount);
 			this.identifyAndMarkOrgTransferRequest(response);
@@ -1524,6 +1280,103 @@ public class WorkflowServiceImpl implements Workflowservice {
 		return response;
 	}
 
+	private ApplicationIdResolution resolveApplicationIdsForApproval(SearchCriteria criteria, String rootOrgId,
+			Pageable pageable, Map<String, Object> userInfoMap) {
+		if (StringUtil.isNotBlank(criteria.getQuery())
+				&& criteria.getServiceName().equals(Constants.PROFILE_SERVICE_NAME)) {
+			if (isRootOrgRequiredButMissing(rootOrgId, criteria)) {
+				Response errorResponse = new Response();
+				errorResponse.setResponseCode(HttpStatus.BAD_REQUEST);
+				errorResponse.put(Constants.MESSAGE, Constants.ROOT_ORG_ERROR_MESSAGE);
+				errorResponse.put(Constants.STATUS, HttpStatus.BAD_REQUEST);
+				return new ApplicationIdResolution(null, 0, 0, errorResponse);
+			}
+			long totalSearchCount = eServiceManager.searchUsers(criteria.getQuery(), (int) pageable.getOffset(),
+					pageable.getPageSize(), userInfoMap, criteria.getDeptName(),
+					criteria.getRequestType());
+			List<String> applicationIds = new ArrayList<>(userInfoMap.keySet());
+			log.info(
+					"ES returns {} number of userId for search using query: {}, departmentName: {} and requestTypes: {}",
+					userInfoMap.size(), criteria.getQuery(), criteria.getDeptName(),
+					criteria.getRequestType());
+			return new ApplicationIdResolution(applicationIds, totalSearchCount, 0, null);
+		}
+		List<String> applicationIds = criteria.getApplicationIds();
+		if (CollectionUtils.isEmpty(applicationIds)) {
+			Map.Entry<List<String>, Long> applicationIdsAndCount = resolveApplicationIdsFromDb(criteria, pageable);
+			return new ApplicationIdResolution(applicationIdsAndCount.getKey(), 0, applicationIdsAndCount.getValue(), null);
+		}
+		return new ApplicationIdResolution(applicationIds, 0, 0, null);
+	}
+
+	private List<Map<String, Object>> buildUserProfilesForApproval(SearchCriteria criteria,
+			List<WfStatusEntity> wfStatusEntities, Map<String, Object> userInfoMap, String rootOrg) {
+		if (StringUtil.isNotBlank(criteria.getQuery())) {
+			// If query is present - we already searched the ES and got the details. Just
+			// add the wf details and return the data.
+			return buildEsUserProfilesSortedBySearchScore(wfStatusEntities, userInfoMap);
+		}
+		List<Map<String, Object>> userProfiles = CollectionUtils.isEmpty(wfStatusEntities) ?
+				Collections.emptyList() :
+				userProfileWfService.enrichUserData(wfStatusEntities.stream().collect(Collectors.groupingBy(WfStatusEntity::getApplicationId)), rootOrg);
+
+		if (criteria.getSortBy() != null && !criteria.getSortBy().isEmpty()) {
+			log.info("sortBy invoked {}", userProfiles);
+			sortDataByCriteria(userProfiles, criteria);
+		}
+		return userProfiles;
+	}
+
+	private boolean isRootOrgRequiredButMissing(String rootOrgId, SearchCriteria criteria) {
+		return StringUtil.isBlank(rootOrgId) && criteria.getRequestType() != null
+				&& (criteria.getRequestType().contains(Constants.GROUP_CHANGE)
+						|| criteria.getRequestType().contains(Constants.DESIGNATION_CHANGE));
+	}
+
+	private Map.Entry<List<String>, Long> resolveApplicationIdsFromDb(SearchCriteria criteria, Pageable pageable) {
+		long totalResponseCount;
+		Page<String> applicationIdsPage;
+		if (criteria.getRequestType().contains(Constants.ORG_TRANSFER_REQUEST)) {
+			totalResponseCount = wfStatusRepo.getCountOfDistinctUserIdsUsingServiceAndRequestTypeAndStatus(
+					criteria.getServiceName(), criteria.getApplicationStatus(), criteria.getDeptName(),
+					criteria.getRequestType());
+			applicationIdsPage = wfStatusRepo.getListOfDistinctUserIdsUsingRequestType(
+					criteria.getServiceName(), criteria.getApplicationStatus(), criteria.getDeptName(),
+					criteria.getRequestType(), pageable);
+		} else {
+			totalResponseCount = wfStatusRepo.getCountOfDistinctUserIdForProfileApproval(
+					criteria.getServiceName(), criteria.getApplicationStatus(), criteria.getDeptName(),
+					criteria.getRequestType(), Constants.ORG_TRANSFER_REQUEST);
+			applicationIdsPage = wfStatusRepo.getListOfDistinctUserIdsUsingRequestTypeForProfileApproval(
+					criteria.getServiceName(), criteria.getApplicationStatus(), criteria.getDeptName(),
+					criteria.getRequestType(), Constants.ORG_TRANSFER_REQUEST, pageable);
+		}
+		return new AbstractMap.SimpleEntry<>(applicationIdsPage.getContent(), totalResponseCount);
+	}
+
+	private List<Map<String, Object>> buildEsUserProfilesSortedBySearchScore(List<WfStatusEntity> wfStatusEntities, Map<String, Object> userInfoMap) {
+		List<Map<String, Object>> esUserProfiles = new ArrayList<>();
+		Map<String, List<WfStatusEntity>> wfInfos = wfStatusEntities.stream()
+				.collect(Collectors.groupingBy(WfStatusEntity::getApplicationId));
+
+		for (Map.Entry<String, List<WfStatusEntity>> wfStatusEntity : wfInfos.entrySet()) {
+			HashMap<String, Object> responseMap = new HashMap<>();
+			responseMap.put(Constants.WF_INFO, wfStatusEntity.getValue());
+			responseMap.put(Constants.USER_INFO, userInfoMap.get(wfStatusEntity.getKey()));
+			esUserProfiles.add(responseMap);
+		}
+		return esUserProfiles.stream()
+				.sorted((profile1, profile2) -> {
+					Map<String, Object> userInfo1 = (Map<String, Object>) profile1.get(Constants.USER_INFO);
+					Map<String, Object> userInfo2 = (Map<String, Object>) profile2.get(Constants.USER_INFO);
+
+					float searchScore1 = (float) userInfo1.get(Constants.SEARCH_SCORE);
+					float searchScore2 = (float) userInfo2.get(Constants.SEARCH_SCORE);
+
+					return Float.compare(searchScore2, searchScore1);
+				})
+				.toList();
+	}
 
 	private void populateSheetWithPendingRequests(Map<String, Object> allPendingRequestMap, Map<String, Object> allUserDetails, String csvFilePath) throws IOException {
 		PrintWriter writer = new PrintWriter(new FileWriter(csvFilePath));
@@ -1553,7 +1406,7 @@ public class WorkflowServiceImpl implements Workflowservice {
 		writer.close();
 	}
 
-	private Map<String, Object> getSearchObject(Set<String> userIds, List<String> fields, Map<String, Object> filters) {
+	private Map<String, Object> getSearchObject(List<String> fields, Map<String, Object> filters) {
 		Map<String, Object> request = new HashMap<>();
 		Map<String, Object> requestObject = new HashMap<>();
 		request.put(Constants.FILTERS, filters);
@@ -1562,7 +1415,19 @@ public class WorkflowServiceImpl implements Workflowservice {
 		return requestObject;
 	}
 
-	private Map<String, Object> getUserSearchDetails(Set<String> userIds, boolean isMdoSearch, String rootOrgId) throws Exception {
+	private Map<String, Object> getUserSearchDetails(Set<String> userIds, boolean isMdoSearch, String rootOrgId) throws IOException {
+		Map<String, Object> request = buildUserSearchFilterRequest(userIds, isMdoSearch, rootOrgId);
+		HashMap<String, String> headersValue = new HashMap<>();
+		headersValue.put("Content-Type", "application/json");
+		Map<String, Object> allUserDetails = new HashMap<>();
+		StringBuilder url = new StringBuilder(configuration.getLmsServiceHost())
+				.append(configuration.getLmsUserSearchEndPoint());
+		Map<String, Object> searchProfileApiResp = (Map<String, Object>) requestServiceImpl.fetchResultUsingPostUnhandled(url, request, Map.class, headersValue);
+		populateUserSearchDetails(searchProfileApiResp, isMdoSearch, allUserDetails);
+		return allUserDetails;
+	}
+
+	private Map<String, Object> buildUserSearchFilterRequest(Set<String> userIds, boolean isMdoSearch, String rootOrgId) {
 		List<String> fields = new ArrayList<>();
 		Map<String, Object> filters = new HashMap<>();
 		filters.put(Constants.USER_ID, userIds);
@@ -1576,72 +1441,83 @@ public class WorkflowServiceImpl implements Workflowservice {
 			fields.add(Constants.PROFILE_DETAILS_PERSONAL_DETAILS_FIRST_NAME);
 			fields.add(Constants.PROFILE_DETAILS_PERSONAL_DETAILS_PRIMARY_EMAIL);
 		}
-		Map<String, Object> request = this.getSearchObject(userIds, fields, filters);
-		HashMap<String, String> headersValue = new HashMap<>();
-		headersValue.put("Content-Type", "application/json");
-		Map<String, Object> allUserDetails = new HashMap<>();
-		StringBuilder url = new StringBuilder(configuration.getLmsServiceHost())
-				.append(configuration.getLmsUserSearchEndPoint());
-		Map<String, Object> searchProfileApiResp = (Map<String, Object>) requestServiceImpl.fetchResultUsingPostUnhandled(url, request, Map.class, headersValue);
-		if (searchProfileApiResp != null
-				&& "OK".equalsIgnoreCase((String) searchProfileApiResp.get(Constants.RESPONSE_CODE))) {
-			Map<String, Object> map = (Map<String, Object>) searchProfileApiResp.get(Constants.RESULT);
-			Map<String, Object> response = (Map<String, Object>) map.get(Constants.RESPONSE);
-			List<Map<String, Object>> contents = (List<Map<String, Object>>) response.get(Constants.CONTENT);
-			if (!CollectionUtils.isEmpty(contents)) {
-				Map<String, Object> mdoDetails = new HashMap<>();
-				if (isMdoSearch) {
-					Map<String, Object> mdoDetailsResponse = contents.get(0);
-					mdoDetails.put(Constants.USER_ID, mdoDetailsResponse.get(Constants.USER_ID));
-					mdoDetails.put(Constants.ROOT_ORG_ID, mdoDetailsResponse.get(Constants.ROOT_ORG_ID));
-					mdoDetails.put(Constants.ROOT_ORG_NAME, mdoDetailsResponse.get(Constants.ROOT_ORG_NAME));
-					allUserDetails.put((String) mdoDetailsResponse.get(Constants.USER_ID), mdoDetails);
-				} else {
-					for (Map<String, Object> content : contents) {
-
-						HashMap<String, Object> profileDetails = (HashMap<String, Object>) content
-								.get(Constants.PROFILE_DETAILS);
-						if (!CollectionUtils.isEmpty(profileDetails)) {
-							HashMap<String, Object> personalDetails = (HashMap<String, Object>) profileDetails
-									.get(Constants.PERSONAL_DETAILS);
-							if (!CollectionUtils.isEmpty(personalDetails)) {
-								Map<String, Object> userPersonalInfo = new HashMap<>();
-								userPersonalInfo.put(Constants.FIRSTNAME, personalDetails.get(Constants.FIRSTNAME));
-								userPersonalInfo.put(Constants.MOBILE_NUMBER, personalDetails.get(Constants.MOBILE));
-								userPersonalInfo.put(Constants.PRIMARY_EMAIL, personalDetails.get(Constants.PRIMARY_EMAIL));
-								allUserDetails.put((String) content.get(Constants.USER_ID), userPersonalInfo);
-							}
-						}
-					}
-				}
-			}
-		}
-		return allUserDetails;
+		return this.getSearchObject(fields, filters);
 	}
 
-	private ResponseEntity<?> preparePendingRequestFileResponse(String csvFilePath, int size) throws InterruptedException, IOException {
+	private void populateUserSearchDetails(Map<String, Object> searchProfileApiResp, boolean isMdoSearch,
+			Map<String, Object> allUserDetails) {
+		if (searchProfileApiResp == null
+				|| !"OK".equalsIgnoreCase((String) searchProfileApiResp.get(Constants.RESPONSE_CODE))) {
+			return;
+		}
+		Map<String, Object> map = (Map<String, Object>) searchProfileApiResp.get(Constants.RESULT);
+		Map<String, Object> response = (Map<String, Object>) map.get(Constants.RESPONSE);
+		List<Map<String, Object>> contents = (List<Map<String, Object>>) response.get(Constants.CONTENT);
+		if (CollectionUtils.isEmpty(contents)) {
+			return;
+		}
+		if (isMdoSearch) {
+			populateMdoDetails(contents, allUserDetails);
+		} else {
+			populateUserPersonalDetails(contents, allUserDetails);
+		}
+	}
+
+	private void populateMdoDetails(List<Map<String, Object>> contents, Map<String, Object> allUserDetails) {
+		Map<String, Object> mdoDetails = new HashMap<>();
+		Map<String, Object> mdoDetailsResponse = contents.get(0);
+		mdoDetails.put(Constants.USER_ID, mdoDetailsResponse.get(Constants.USER_ID));
+		mdoDetails.put(Constants.ROOT_ORG_ID, mdoDetailsResponse.get(Constants.ROOT_ORG_ID));
+		mdoDetails.put(Constants.ROOT_ORG_NAME, mdoDetailsResponse.get(Constants.ROOT_ORG_NAME));
+		allUserDetails.put((String) mdoDetailsResponse.get(Constants.USER_ID), mdoDetails);
+	}
+
+	private void populateUserPersonalDetails(List<Map<String, Object>> contents, Map<String, Object> allUserDetails) {
+		for (Map<String, Object> content : contents) {
+			populateUserPersonalDetail(content, allUserDetails);
+		}
+	}
+
+	private void populateUserPersonalDetail(Map<String, Object> content, Map<String, Object> allUserDetails) {
+		HashMap<String, Object> profileDetails = (HashMap<String, Object>) content.get(Constants.PROFILE_DETAILS);
+		if (CollectionUtils.isEmpty(profileDetails)) {
+			return;
+		}
+		HashMap<String, Object> personalDetails = (HashMap<String, Object>) profileDetails
+				.get(Constants.PERSONAL_DETAILS);
+		if (CollectionUtils.isEmpty(personalDetails)) {
+			return;
+		}
+		Map<String, Object> userPersonalInfo = new HashMap<>();
+		userPersonalInfo.put(Constants.FIRSTNAME, personalDetails.get(Constants.FIRSTNAME));
+		userPersonalInfo.put(Constants.MOBILE_NUMBER, personalDetails.get(Constants.MOBILE));
+		userPersonalInfo.put(Constants.PRIMARY_EMAIL, personalDetails.get(Constants.PRIMARY_EMAIL));
+		allUserDetails.put((String) content.get(Constants.USER_ID), userPersonalInfo);
+	}
+
+	private ResponseEntity<Object> preparePendingRequestFileResponse(String csvFilePath, int size) throws IOException {
 		HttpHeaders headers = new HttpHeaders();
 		headers.add(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + "pendingRequest.csv" + "\"");
 		headers.setContentType(MediaType.APPLICATION_OCTET_STREAM);
 		headers.put(Constants.COUNT, Collections.singletonList(String.valueOf(size)));
 
 		File file = new File(csvFilePath);
-		Path filePath = Paths.get(String.format("%s/%s", Constants.LOCAL_BASE_PATH, "pendingRequest.csv"));
+		Path filePath = Paths.get(String.format("%s/%s", configuration.getLocalBasePath(), "pendingRequest.csv"));
 		InputStreamResource fileStream = new InputStreamResource(new FileInputStream(file));
-		ResponseEntity<?> responseEntity =  ResponseEntity.ok()
+		ResponseEntity<Object> responseEntity =  ResponseEntity.ok()
 				.headers(headers)
 				.contentLength(Files.size(filePath))
-				.body(fileStream);
+				.<Object>body(fileStream);
 		Files.delete(filePath);
 		return responseEntity;
 	}
 
-	private ResponseEntity<?> getNoPendingRequestAvailableResponse(String message){
+	private ResponseEntity<Object> getNoPendingRequestAvailableResponse(String message){
 		HttpHeaders httpHeaders = new HttpHeaders();
 		httpHeaders.put(Constants.COUNT, Collections.singletonList(String.valueOf(0)));
 		InputStream inputStream = new ByteArrayInputStream(message.getBytes());
 		InputStreamResource inputStreamResource = new InputStreamResource(inputStream);
-		return ResponseEntity.status(HttpStatus.OK).headers(httpHeaders).body(inputStreamResource);
+		return ResponseEntity.status(HttpStatus.OK).headers(httpHeaders).<Object>body(inputStreamResource);
 	}
 	private List<Map<String, Object>> sortDataByCriteria(List<Map<String, Object>> data, SearchCriteria searchCriteria) {
 		if (searchCriteria.getSortBy() != null && !searchCriteria.getSortBy().isEmpty()) {
@@ -1655,7 +1531,7 @@ public class WorkflowServiceImpl implements Workflowservice {
 					comparator = Comparator.comparing(entry -> (String) ((Map<String, Object>) entry.get("userInfo")).get("first_name"));
 					break;
 				case "createdOn":
-					comparator = Comparator.comparing(entry -> (Date) ((List<WfStatusEntity>) entry.get("wfInfo"))
+					comparator = Comparator.comparing(entry -> ((List<WfStatusEntity>) entry.get(Constants.WF_INFO))
 							.get(0).getCreatedOn());
 					break;
 				default:
@@ -1673,38 +1549,7 @@ public class WorkflowServiceImpl implements Workflowservice {
 	}
 
 	private Map<String, Object> isWFRequestExist(WfRequest wfRequest) throws IOException {
-
-		if (wfRequest == null || wfRequest.getUpdateFieldValues() == null || wfRequest.getUpdateFieldValues().isEmpty()) {
-			throw new IllegalArgumentException("Invalid WfRequest or updateFieldValues");
-		}
-
-		Map<String, Object> response = new HashMap<>();
-		String newRequestKey = ((Map<String, Object>) wfRequest.getUpdateFieldValues().get(0).get(Constants.TO_VALUE)).keySet().iterator().next();
-		List<WfStatusEntity> wfStatusEntities = wfStatusRepo.getPendingRequests(wfRequest.getUserId(), wfRequest.getServiceName(), Constants.SEND_FOR_APPROVAL);
-
-		for (WfStatusEntity wfStatusEntity : wfStatusEntities) {
-			String existingRequestKey = getKeyFromUpdateFieldValues(wfStatusEntity.getUpdateFieldValues());
-			if (org.apache.commons.lang3.StringUtils.isNotEmpty(existingRequestKey) && existingRequestKey.equalsIgnoreCase(newRequestKey)) {
-				response.put(Constants.IS_WF_REQUEST_EXIST, true);
-				response.put(Constants.WF_ID_CONSTANT, wfStatusEntity.getWfId());
-				return response;
-			}
-		}
-		response.put(Constants.IS_WF_REQUEST_EXIST, false);
-		response.put(Constants.WF_ID_CONSTANT, wfRequest.getWfId());
-		return response;
-	}
-
-	private String getKeyFromUpdateFieldValues(String updateFieldValues) throws IOException {
-		List<Map<String, Object>> updatedFieldValues = mapper.readValue(updateFieldValues, new TypeReference<List<Map<String, Object>>>() {
-		});
-		Map<String, Object> toValue = (Map<String, Object>) updatedFieldValues.get(0).get(Constants.TO_VALUE);
-
-		if (!MapUtils.isEmpty(toValue)) {
-			return toValue.keySet().iterator().next();
-		} else {
-			return null;
-		}
+		return WorkflowHelperUtil.isWFRequestExist(wfRequest, wfStatusRepo, mapper);
 	}
 
 	private boolean handleProfileServiceWorkflow(WfRequest wfRequest, Response response, Map<String, Object> data) {
@@ -1734,20 +1579,7 @@ public class WorkflowServiceImpl implements Workflowservice {
 	}
 
 	private void addRequestTypeInProfileWF(WfRequest wfRequest){
-			String requestKey = ((Map<String, Object>) wfRequest.getUpdateFieldValues().get(0).get(Constants.TO_VALUE)).keySet().iterator().next();
-		switch (requestKey) {
-			case "group":
-				wfRequest.setRequestType("GROUP_CHANGE");
-				break;
-			case "designation":
-				wfRequest.setRequestType("DESIGNATION_CHANGE");
-				break;
-			case "name":
-				wfRequest.setRequestType("ORG_TRANSFER");
-				break;
-			default:
-				wfRequest.setRequestType(requestKey);
-		}
+		WorkflowHelperUtil.addRequestTypeInProfileWF(wfRequest);
 	}
 
 	public static Map<String, Object> buildUserSearchRequest(String userId) {
@@ -1786,8 +1618,7 @@ public class WorkflowServiceImpl implements Workflowservice {
 
 	private void sendNotification(String requestKey, String deptName, WfRequest wfRequest) {
 		switch (requestKey) {
-			case "group":
-			case "designation":
+			case "group", "designation":
 				sendProfileVerificationNotification(wfRequest, wfRequest.getRootOrgId());
 				break;
 			case "name":
@@ -1841,8 +1672,16 @@ public class WorkflowServiceImpl implements Workflowservice {
 
 	private List<String> callUserSearchApiToGetMdoleaderUserId(String doptName, String rootOrgId) {
 		StringBuilder url = new StringBuilder(configuration.getLmsServiceHost()).append(configuration.getLmsUserSearchEndPoint());
+		Map<String, Object> finalRequest = buildMdoLeaderSearchRequest(doptName, rootOrgId);
+		HashMap<String, String> headersValue = new HashMap<>();
+		headersValue.put(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE);
+		Object response = requestServiceImpl.fetchResultUsingPost(url, finalRequest, Map.class, headersValue);
+		return extractMdoLeaderUserIds(response);
+	}
+
+	private Map<String, Object> buildMdoLeaderSearchRequest(String doptName, String rootOrgId) {
 		Map<String, Object> filters = new HashMap<>();
-		if (!StringUtils.isEmpty(rootOrgId)) {
+		if (StringUtils.hasLength(rootOrgId)) {
 			filters.put("rootOrgId", rootOrgId);
 		} else {
 			filters.put("rootOrgName", doptName);
@@ -1856,56 +1695,36 @@ public class WorkflowServiceImpl implements Workflowservice {
 
 		Map<String, Object> finalRequest = new HashMap<>();
 		finalRequest.put("request", requestMap);
-		HashMap<String, String> headersValue = new HashMap<>();
-		headersValue.put(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE);
-		Object response = requestServiceImpl.fetchResultUsingPost(url, finalRequest, Map.class, headersValue);
+		return finalRequest;
+	}
+
+	private List<String> extractMdoLeaderUserIds(Object response) {
 		List<String> userIds = new ArrayList<>();
-		if (response instanceof Map<?, ?> responseMap) {
-			Object resultObj = responseMap.get("result");
-			if (resultObj instanceof Map<?, ?> resultMap) {
-				Object responseObj = resultMap.get("response");
-				if (responseObj instanceof Map<?, ?> responseContent) {
-					Object contentListObj = responseContent.get("content");
-					if (contentListObj instanceof List<?> contentList) {
-						for (Object userObj : contentList) {
-							if (userObj instanceof Map<?, ?> userMap) {
-								Object userId = userMap.get("userId");
-								if (userId instanceof String) {
-									userIds.add((String) userId);
-								}
-							}
-						}
-					}
-				}
+		if (!(response instanceof Map<?, ?> responseMap)) {
+			return userIds;
+		}
+		Object resultObj = responseMap.get("result");
+		if (!(resultObj instanceof Map<?, ?> resultMap)) {
+			return userIds;
+		}
+		Object responseObj = resultMap.get("response");
+		if (!(responseObj instanceof Map<?, ?> responseContent)) {
+			return userIds;
+		}
+		Object contentListObj = responseContent.get("content");
+		if (!(contentListObj instanceof List<?> contentList)) {
+			return userIds;
+		}
+		for (Object userObj : contentList) {
+			if (userObj instanceof Map<?, ?> userMap && userMap.get("userId") instanceof String userIdStr) {
+				userIds.add(userIdStr);
 			}
 		}
 		return userIds;
 	}
 
 	private Map<String, Object> userProfileRead(String userId) {
-		log.info("WorkflowServiceImpl: userProfileRead for userId: {}", userId);
-		String url = configuration.getLmsServiceHost() +
-				configuration.getUserProfileReadEndPoint().replace(Constants.USER_ID_VALUE, userId);
-		Object response = requestServiceImpl.fetchResultUsingGet(new StringBuilder(url));
-		if (response == null) {
-			return null;
-		}
-		Map<String, Object> readResponse = mapper.convertValue(response, Map.class);
-		Object resultObj = readResponse.get(Constants.RESULT);
-		if (!(resultObj instanceof Map)) {
-			return null;
-		}
-		Map<String, Object> resultMap = (Map<String, Object>) resultObj;
-		if (MapUtils.isEmpty(resultMap)) {
-			log.error("User profile read response is empty for userId: {}", userId);
-			return null;
-		}
-		Object userResponseObj = resultMap.get(Constants.RESPONSE);
-		if (!(userResponseObj instanceof Map)) {
-			log.error("User profile read response is empty for userId: {}", userId);
-			return null;
-		}
-		return (Map<String, Object>) userResponseObj;
+		return userUtil.userProfileRead(userId);
 	}
 
 	public Response getAiAssessmentRequests(SearchCriteria criteria) {
@@ -1916,8 +1735,8 @@ public class WorkflowServiceImpl implements Workflowservice {
 					pageable.getPageSize(),
 					Sort.by(Sort.Direction.DESC, "createdOn"));
 
-			boolean hasStatus = !StringUtils.isEmpty(criteria.getApplicationStatus());
-			boolean hasDept = !StringUtils.isEmpty(criteria.getDeptName());
+			boolean hasStatus = StringUtils.hasLength(criteria.getApplicationStatus());
+			boolean hasDept = StringUtils.hasLength(criteria.getDeptName());
 
 			Page<WfStatusEntity> wfStatusPage;
 
@@ -1969,8 +1788,8 @@ public class WorkflowServiceImpl implements Workflowservice {
 					.enrichUserData(groupedEntities, null);
 
 			userProfiles.sort((a, b) -> {
-				List<WfStatusEntity> wfInfoA = (List<WfStatusEntity>) a.get("wfInfo");
-				List<WfStatusEntity> wfInfoB = (List<WfStatusEntity>) b.get("wfInfo");
+				List<WfStatusEntity> wfInfoA = (List<WfStatusEntity>) a.get(Constants.WF_INFO);
+				List<WfStatusEntity> wfInfoB = (List<WfStatusEntity>) b.get(Constants.WF_INFO);
 
 				long latestA = wfInfoA.stream()
 						.map(WfStatusEntity::getCreatedOn)

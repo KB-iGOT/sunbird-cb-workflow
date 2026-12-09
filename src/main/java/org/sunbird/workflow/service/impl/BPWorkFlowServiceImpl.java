@@ -42,6 +42,7 @@ import org.sunbird.workflow.utils.AccessTokenValidator;
 import org.sunbird.workflow.utils.CassandraOperation;
 import org.sunbird.workflow.utils.ElasticsearchServiceManager;
 import org.sunbird.workflow.utils.UserUtil;
+import org.sunbird.workflow.utils.WorkflowHelperUtil;
 
 import java.io.*;
 import java.nio.file.Files;
@@ -56,38 +57,21 @@ public class BPWorkFlowServiceImpl implements BPWorkFlowService {
     private Logger logger = LoggerFactory.getLogger(BPWorkFlowServiceImpl.class);
 
     private final Workflowservice workflowService;
-
     private final CassandraOperation cassandraOperation;
-
     private final RequestServiceImpl requestServiceImpl;
-
     private final Configuration configuration;
-
     private final WfStatusRepo wfStatusRepo;
-
     private final AccessTokenValidator accessTokenValidator;
-
     private final ObjectMapper mapper;
-
     private final Producer producer;
-
     private final ContentReadService contentReadService;
-
     private final UserUtil userUtils;
-
     private final ElasticsearchServiceManager elasticsearchServiceManager;
 
     public BPWorkFlowServiceImpl(@Qualifier("workflowServiceImpl") Workflowservice workflowService,
-                                 CassandraOperation cassandraOperation,
-                                 RequestServiceImpl requestServiceImpl,
-                                 Configuration configuration,
-                                 WfStatusRepo wfStatusRepo,
-                                 AccessTokenValidator accessTokenValidator,
-                                 ObjectMapper mapper,
-                                 Producer producer,
-                                 ContentReadService contentReadService,
-                                 UserUtil userUtils,
-                                 ElasticsearchServiceManager elasticsearchServiceManager) {
+            CassandraOperation cassandraOperation, RequestServiceImpl requestServiceImpl, Configuration configuration,
+            WfStatusRepo wfStatusRepo, AccessTokenValidator accessTokenValidator, ObjectMapper mapper, Producer producer,
+            ContentReadService contentReadService, UserUtil userUtils, ElasticsearchServiceManager elasticsearchServiceManager) {
         this.workflowService = workflowService;
         this.cassandraOperation = cassandraOperation;
         this.requestServiceImpl = requestServiceImpl;
@@ -113,20 +97,12 @@ public class BPWorkFlowServiceImpl implements BPWorkFlowService {
         validateWfRequestMultilevelEnrol(wfRequest);
         Map<String, Object> courseBatchDetails = getCurrentBatchAttributes(wfRequest.getApplicationId(),
                 wfRequest.getCourseId());
-        Map<String, Object> courseDetails = contentReadService.getServiceNameDetails(wfRequest.getCourseId());
         // is the course applicable for the volunteer to enroll
         if (isVolunteerUser(wfRequest.getUserId()) && !isCourseEligibleForOrg(rootOrg, wfRequest.getCourseId())) {
             Response response = new Response();
             response.put(Constants.ERROR_MESSAGE,  Constants.VOLUNTEER_NOT_ELIGIBLE_TO_ENROLL);
             response.put(Constants.STATUS, HttpStatus.NOT_ACCEPTABLE);
             return response;
-        }
-        String serviceName = null;
-        if (MapUtils.isNotEmpty(courseDetails) && null != courseDetails.get(Constants.WF_APPROVAL_TYPE)) {
-            serviceName = (String) courseDetails.get(Constants.WF_APPROVAL_TYPE);
-        }
-        if (StringUtils.isBlank(serviceName)) {
-            serviceName = Constants.BLENDED_PROGRAM_SERVICE_NAME;
         }
         int totalUserEnrolCount = getTotalUserEnrolCountForBatch(wfRequest.getApplicationId());
         int totalApprovedUserCount = getTotalApprovedUserCount(wfRequest);
@@ -154,7 +130,7 @@ public class BPWorkFlowServiceImpl implements BPWorkFlowService {
 
     @Override
     public Response updateBPWorkFlow(String rootOrg, String org, WfRequest wfRequest,String userId,String role) {
-        logger.info("Workflow request Body received: " + wfRequest);
+        logger.info("Workflow request Body received: {}", wfRequest);
         Response response = new Response();
         Map<String, Object> batchDetailsMap = new HashMap<>();
         String validationError = validateBatchUserRequestAccess(wfRequest, batchDetailsMap);
@@ -183,31 +159,41 @@ public class BPWorkFlowServiceImpl implements BPWorkFlowService {
 
     @Override
     public Response readBPWFApplication(String rootOrg, String org, String wfId, String applicationId) {
-        Response response = workflowService.getWfApplication(rootOrg, org, wfId, applicationId);
-        return response;
+        return workflowService.getWfApplication(rootOrg, org, wfId, applicationId);
     }
 
     @Override
     public Response blendedProgramSearch(String rootOrg, String org, SearchCriteria criteria) {
-        Response response = workflowService.applicationsSearch(rootOrg, org, criteria,
+        return workflowService.applicationsSearch(rootOrg, org, criteria,
                 Constants.BLENDED_PROGRAM_SEARCH_ENABLED);
-        return response;
     }
 
     public Response bpPCSearch(String rootOrg, String org, SearchCriteriaV2 criteria) {
-        Response response = workflowService.appsPCSearchV2(rootOrg, org, criteria);
-        return response;
+        return workflowService.appsPCSearchV2(rootOrg, org, criteria);
     }
 
     public Response bpMDOSearch(String rootOrg, String org, SearchCriteriaV2 criteria) {
-        Response response = workflowService.appsPCSearchV2(rootOrg, org, criteria);
-        return response;
+        return bpPCSearch(rootOrg, org, criteria);
     }
 
     @Override
     public Response blendedProgramStatusCount(SearchCriteria criteria) {
-        Response response = workflowService.statusCountOnApplicationId( criteria);
-        return response;
+        return workflowService.statusCountOnApplicationId( criteria);
+    }
+
+    private record EnrolmentRequestContext(Map<String, Object> requestBody, Map<String, Object> request, HashMap<String, String> headersValue) {
+    }
+
+    private EnrolmentRequestContext buildEnrolmentRequestContext(WfRequest wfRequest) {
+        Map<String, Object> requestBody = new HashMap<>();
+        requestBody.put(Constants.USER_ID, wfRequest.getUserId());
+        requestBody.put(Constants.BATCH_ID, wfRequest.getApplicationId());
+        requestBody.put(Constants.COURSE_ID, wfRequest.getCourseId());
+        Map<String, Object> request = new HashMap<>();
+        request.put(Constants.REQUEST, requestBody);
+        HashMap<String, String> headersValue = new HashMap<>();
+        headersValue.put("Content-Type", "application/json");
+        return new EnrolmentRequestContext(requestBody, request, headersValue);
     }
 
     @Override
@@ -217,42 +203,56 @@ public class BPWorkFlowServiceImpl implements BPWorkFlowService {
         int totalApprovedUserCount = getTotalApprovedUserCount(wfRequest);
         boolean enrolAccess = validateBatchEnrolment(courseBatchDetails, totalApprovedUserCount, 0,
                 Constants.BP_UPDATE_STATE);
-        if (enrolAccess) {
-            Map<String, Object> requestBody = new HashMap<>();
-            requestBody.put(Constants.USER_ID, wfRequest.getUserId());
-            requestBody.put(Constants.BATCH_ID, wfRequest.getApplicationId());
-            requestBody.put(Constants.COURSE_ID, wfRequest.getCourseId());
-            Map<String, Object> request = new HashMap<>();
-            request.put(Constants.REQUEST, requestBody);
-            HashMap<String, String> headersValue = new HashMap<>();
-            headersValue.put("Content-Type", "application/json");
-            try {
-                StringBuilder builder = new StringBuilder(configuration.getCourseServiceHost());
-                if (wfRequest.getState().equalsIgnoreCase(Constants.SEND_FOR_PC_APPROVAL) && wfRequest.getServiceName().equalsIgnoreCase(Constants.BLENDED_PROGRAM_SERVICE_NAME)) {
-                    builder.append(configuration.getAdminBlendedProgramEnrolEndPoint());
-                    requestBody.put(Constants.ENROLLED_DATE.toLowerCase(), wfRequest.getCreatedOn());
-                } else {
-                    builder.append(configuration.getAdminEnrolEndPoint());
-                }
-                Map<String, Object> enrolResp = (Map<String, Object>) requestServiceImpl
-                        .fetchResultUsingPost(builder, request, Map.class, headersValue);
-                if (enrolResp != null
-                        && "OK".equalsIgnoreCase((String) enrolResp.get(Constants.RESPONSE_CODE))) {
-                    logger.info("User enrolment success");
-                } else {
-                    logger.error("user enrolment failed"
-                            + ((Map<String, Object>) enrolResp.get(Constants.PARAMS)).get(Constants.ERROR_MESSAGE));
-                    if (wfRequest.getState().equalsIgnoreCase(Constants.SEND_FOR_PC_APPROVAL) && wfRequest.getServiceName().equalsIgnoreCase(Constants.BLENDED_PROGRAM_SERVICE_NAME)) {
-                        reverseApprovedRequest(wfRequest);
-                    }
-                }
-
-            } catch (Exception e) {
-                logger.error("Exception while enrol user");
-                if (wfRequest.getState().equalsIgnoreCase(Constants.SEND_FOR_PC_APPROVAL) && wfRequest.getServiceName().equalsIgnoreCase(Constants.BLENDED_PROGRAM_SERVICE_NAME)) {
-                    reverseApprovedRequest(wfRequest);
-                }
+        if (!enrolAccess) {
+            return;
+        }
+        EnrolmentRequestContext ctx = buildEnrolmentRequestContext(wfRequest);
+        try {
+            StringBuilder builder = new StringBuilder(configuration.getCourseServiceHost());
+            appendEnrolEndpoint(builder, ctx.requestBody(), wfRequest);
+            Map<String, Object> enrolResp = (Map<String, Object>) requestServiceImpl
+                    .fetchResultUsingPost(builder, ctx.request(), Map.class, ctx.headersValue());
+            if (enrolResp != null
+                    && "OK".equalsIgnoreCase((String) enrolResp.get(Constants.RESPONSE_CODE))) {
+                logger.info("User enrolment success");
+            } else {
+                logEnrolFailure(enrolResp);
+                reverseIfPcApprovalForBlendedProgram(wfRequest);
             }
+
+        } catch (Exception e) {
+            logger.error("Exception while enrol user");
+            reverseIfPcApprovalForBlendedProgram(wfRequest);
+        }
+    }
+
+    private boolean isPcApprovalForBlendedProgram(WfRequest wfRequest) {
+        return wfRequest.getState().equalsIgnoreCase(Constants.SEND_FOR_PC_APPROVAL)
+                && wfRequest.getServiceName().equalsIgnoreCase(Constants.BLENDED_PROGRAM_SERVICE_NAME);
+    }
+
+    private void appendEnrolEndpoint(StringBuilder builder, Map<String, Object> requestBody, WfRequest wfRequest) {
+        if (isPcApprovalForBlendedProgram(wfRequest)) {
+            builder.append(configuration.getAdminBlendedProgramEnrolEndPoint());
+            requestBody.put(Constants.ENROLLED_DATE.toLowerCase(), wfRequest.getCreatedOn());
+        } else {
+            builder.append(configuration.getAdminEnrolEndPoint());
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private void logEnrolFailure(Map<String, Object> enrolResp) {
+        if (enrolResp != null) {
+            logger.error("user enrolment failed: {}",
+                    ((Map<String, Object>) enrolResp.get(Constants.PARAMS)).get(Constants.ERROR_MESSAGE));
+        } else {
+            logger.error("user enrolment failed: no response from course service");
+        }
+    }
+
+    private void reverseIfPcApprovalForBlendedProgram(WfRequest wfRequest) {
+        if (isPcApprovalForBlendedProgram(wfRequest)) {
+            reverseApprovedRequest(wfRequest);
         }
     }
 
@@ -265,41 +265,47 @@ public class BPWorkFlowServiceImpl implements BPWorkFlowService {
                 Constants.TABLE_COURSE_BATCH,
                 propertyMap,
                 Arrays.asList(Constants.BATCH_ATTRIBUTES, Constants.ENROLMENT_END_DATE, Constants.START_DATE, Constants.NAME));
-        if (CollectionUtils.isNotEmpty(batchAttributesDetails)) {
-            Map<String, Object> courseBatch = (Map<String, Object>) batchAttributesDetails.get(0);
-            if (courseBatch.containsKey(Constants.BATCH_ATTRIBUTES)) {
-                try {
-                    Map<String, Object> batchAttributes = (new ObjectMapper()).readValue(
-                            (String) courseBatch.get(Constants.BATCH_ATTRIBUTES),
-                            new TypeReference<HashMap<String, Object>>() {
-                            });
+        if (CollectionUtils.isEmpty(batchAttributesDetails)) {
+            return Collections.emptyMap();
+        }
+        Map<String, Object> courseBatch = batchAttributesDetails.get(0);
+        if (!courseBatch.containsKey(Constants.BATCH_ATTRIBUTES)) {
+            return Collections.emptyMap();
+        }
+        return buildBatchAttributesResult(courseBatch, courseId, batchId);
+    }
 
-                    String currentBatchSizeString = batchAttributes != null
-                            && batchAttributes.containsKey(Constants.CURRENT_BATCH_SIZE)
-                                    ? (String) batchAttributes.get(Constants.CURRENT_BATCH_SIZE)
-                                    : "0";
-                    int currentBatchSize = Integer.parseInt(currentBatchSizeString);
-                    Date enrollmentEndDate = courseBatch.containsKey(Constants.ENROLMENT_END_DATE)
-                            ? Date.from((Instant) courseBatch.get(Constants.ENROLMENT_END_DATE))
-                            : null;
-                    Date batchStartDate = courseBatch.containsKey(Constants.START_DATE)
-                            ? Date.from((Instant) courseBatch.get(Constants.START_DATE))
-                            : null;
-                    String batchName = batchAttributes != null
-                            && courseBatch.containsKey(Constants.NAME)
-                            ? (String) courseBatch.get(Constants.NAME)
-                            : "";
-                    Map<String, Object> result = new HashMap<>();
-                    result.put(Constants.CURRENT_BATCH_SIZE, currentBatchSize);
-                    result.put(Constants.ENROLMENT_END_DATE, enrollmentEndDate);
-                    result.put(Constants.START_DATE, batchStartDate);
-                    result.put(Constants.BATCH_NAME, batchName);
-                    return result;
-                } catch (Exception e) {
-                    logger.error(String.format("Failed to retrieve course batch details. CourseId: %s, BatchId: %s",
-                            courseId, batchId), e);
-                }
-            }
+    private Map<String, Object> buildBatchAttributesResult(Map<String, Object> courseBatch, String courseId, String batchId) {
+        try {
+            Map<String, Object> batchAttributes = (new ObjectMapper()).readValue(
+                    (String) courseBatch.get(Constants.BATCH_ATTRIBUTES),
+                    new TypeReference<HashMap<String, Object>>() {
+                    });
+
+            String currentBatchSizeString = batchAttributes != null
+                    && batchAttributes.containsKey(Constants.CURRENT_BATCH_SIZE)
+                            ? (String) batchAttributes.get(Constants.CURRENT_BATCH_SIZE)
+                            : "0";
+            int currentBatchSize = Integer.parseInt(currentBatchSizeString);
+            Date enrollmentEndDate = courseBatch.containsKey(Constants.ENROLMENT_END_DATE)
+                    ? Date.from((Instant) courseBatch.get(Constants.ENROLMENT_END_DATE))
+                    : null;
+            Date batchStartDate = courseBatch.containsKey(Constants.START_DATE)
+                    ? Date.from((Instant) courseBatch.get(Constants.START_DATE))
+                    : null;
+            String batchName = batchAttributes != null
+                    && courseBatch.containsKey(Constants.NAME)
+                    ? (String) courseBatch.get(Constants.NAME)
+                    : "";
+            Map<String, Object> result = new HashMap<>();
+            result.put(Constants.CURRENT_BATCH_SIZE, currentBatchSize);
+            result.put(Constants.ENROLMENT_END_DATE, enrollmentEndDate);
+            result.put(Constants.START_DATE, batchStartDate);
+            result.put(Constants.BATCH_NAME, batchName);
+            return result;
+        } catch (Exception e) {
+            logger.error("Failed to retrieve course batch details. CourseId: {}, BatchId: {}",
+                    courseId, batchId, e);
         }
         return Collections.emptyMap();
     }
@@ -310,10 +316,8 @@ public class BPWorkFlowServiceImpl implements BPWorkFlowService {
                 Constants.TABLE_ENROLMENT_BATCH_LOOKUP, propertyMap,Arrays.asList(Constants.BATCH_ID, Constants.USER_ID,Constants.ACTIVE));
            // Stream to filter and collect only non-null "endDate" maps
         return list.stream()
-                .filter(item -> {
-                    return item != null && item.containsKey("active") && (boolean) item.get("active") == true;
-                })
-                .collect(Collectors.toList()).size();
+                .filter(item -> item != null && item.containsKey("active") && (boolean) item.get("active"))
+                .toList().size();
     }
     public boolean validateBatchEnrolment(Map<String, Object> courseBatchDetails, int totalApprovedUserCount,
             int totalUserEnrolCount, String bpState) {
@@ -340,8 +344,7 @@ public class BPWorkFlowServiceImpl implements BPWorkFlowService {
     @Override
     public Response blendedProgramUserSearch(String rootOrg, String org, String userId, SearchCriteria searchCriteria) {
         searchCriteria.setUserId(userId);
-        Response response = workflowService.applicationsSearch(rootOrg, org, searchCriteria);
-        return response;
+        return workflowService.applicationsSearch(rootOrg, org, searchCriteria);
     }
 
     public Response readBPWFApplication(String wfId, boolean isPc) {
@@ -373,19 +376,16 @@ public class BPWorkFlowServiceImpl implements BPWorkFlowService {
             case Constants.REMOVED:
                 removeEnrolmentDetails(wfRequest);
                 break;
-            case Constants.ENROLL_IS_IN_PROGRESS:
-            case Constants.ADMIN_ENROLL_IS_IN_PROGRESS:
+            case Constants.ENROLL_IS_IN_PROGRESS, Constants.ADMIN_ENROLL_IS_IN_PROGRESS:
                 handleEnrollmentRequest(wfRequest);
                 break;
-            case Constants.ONE_STEP_MDO_APPROVAL:
-            case Constants.ONE_STEP_PC_APPROVAL:
-            case Constants.TWO_STEP_MDO_AND_PC_APPROVAL:
-            case Constants.TWO_STEP_PC_AND_MDO_APPROVAL:
+            case Constants.ONE_STEP_MDO_APPROVAL, Constants.ONE_STEP_PC_APPROVAL,
+                    Constants.TWO_STEP_MDO_AND_PC_APPROVAL, Constants.TWO_STEP_PC_AND_MDO_APPROVAL:
                 handleApprovalRequest(wfRequest);
                 break;
             default:
-                logger.info("Status is Skipped by Blended Program Workflow Handler - Current Status: "
-                        + wfStatusEntity.getCurrentStatus());
+                logger.info("Status is Skipped by Blended Program Workflow Handler - Current Status: {}",
+                        wfStatusEntity.getCurrentStatus());
                 break;
         }
     }
@@ -440,86 +440,98 @@ public class BPWorkFlowServiceImpl implements BPWorkFlowService {
                 response.setResponseCode(HttpStatus.BAD_REQUEST);
                 return response;
             }
-            Map<String, Object> respCourseDetails = new HashMap<String, Object>();
+            Map<String, Object> respCourseDetails = new HashMap<>();
             Map<String, Object> requestBody = (Map<String, Object>) request.get(Constants.REQUEST);
             List<String> courseIdList = (List<String>) requestBody.get(Constants.COURSE_ID_LIST);
             List<String> fileds = Arrays.asList(Constants.COURSE_ID, Constants.BATCH_ID, Constants.END_DATE);
-            Map<String, Object> propertyMap = new HashMap<String, Object>();
+            Map<String, Object> propertyMap = new HashMap<>();
             propertyMap.put(Constants.COURSE_ID, courseIdList);
             List<Map<String, Object>> courseBatchDetailsList = cassandraOperation.getRecordsByProperties(
                     Constants.KEYSPACE_SUNBIRD_COURSES, Constants.TABLE_COURSE_BATCH, propertyMap, fileds);
             for (Map<String, Object> courseBatchDetail : courseBatchDetailsList) {
-                // Process batch details
-                Date endDate = courseBatchDetail.containsKey(Constants.END_DATE)
-                        ? Date.from((Instant) courseBatchDetail.get(Constants.END_DATE))
-                        : null;
-                Date todayDate = new Date();
-                if (todayDate.after(endDate)) {
-                    continue;
-                }
-                String courseId = (String) courseBatchDetail.get(Constants.COURSE_ID_KEY);
-                String batchId = (String) courseBatchDetail.get(Constants.BATCH_ID_KEY);
-                Map<String, Object> respCourseBatch = (Map<String, Object>) respCourseDetails.get(courseId);
-                Map<String, Object> respBatchDetailsMap = null;
-                if (ObjectUtils.isEmpty(respCourseBatch)) {
-                    respCourseBatch = new HashMap<String, Object>();
-                    respCourseBatch.put(Constants.COURSE_ID, courseId);
-                    respBatchDetailsMap = new HashMap<String, Object>();
-                } else {
-                    respBatchDetailsMap = (Map<String, Object>) respCourseBatch.get(Constants.BATCH_DETAILS_KEY);
-                }
-
-                Map<String, Object> respBatchDetail = new HashMap<String, Object>();
-                // Batch is active. Get the batch enrolment details.
-                List<WfStatusEntity> wfEntries = wfStatusRepo.findByServiceNameAndApplicationId(
-                        Constants.BLENDED_PROGRAM_SERVICE_NAME, batchId);
-                Map<String, Long> statusCount = wfEntries.stream()
-                        .map(WfStatusEntity::getCurrentStatus)
-                        .collect(Collectors.groupingBy(status -> status, Collectors.counting()));
-
-                long newRequestCount = 0;
-                long learnerCount = 0;
-                long rejectedCount = 0;
-                for (Map.Entry<String, Long> entry : statusCount.entrySet()) {
-                    switch (entry.getKey()) {
-                        case Constants.SEND_FOR_PC_APPROVAL:
-                            newRequestCount = entry.getValue();
-                            break;
-                        case Constants.REJECTED:
-                            rejectedCount = entry.getValue();
-                            break;
-                        case Constants.APPROVED:
-                            learnerCount = entry.getValue();
-                            break;
-                        default:
-                            break;
-                    }
-                }
-                respBatchDetail.put(Constants.NEW_REQUEST_COUNT, newRequestCount);
-                respBatchDetail.put(Constants.LEARNER_COUNT, learnerCount);
-                respBatchDetail.put(Constants.REJECTED_COUNT, rejectedCount);
-
-                respCourseBatch.put(Constants.TOTAL_LEARNER_COUNT,
-                        ((long) respCourseBatch.getOrDefault(Constants.TOTAL_LEARNER_COUNT, 0l)) + learnerCount);
-                respCourseBatch.put(Constants.TOTAL_NEW_REQUEST_COUNT,
-                        ((long) respCourseBatch.getOrDefault(Constants.TOTAL_NEW_REQUEST_COUNT, 0l)) + newRequestCount);
-                respCourseBatch.put(Constants.TOTAL_REJECTED_COUNT,
-                        ((long) respCourseBatch.getOrDefault(Constants.TOTAL_REJECTED_COUNT, 0l)) + rejectedCount);
-                respBatchDetailsMap.put(batchId, respBatchDetail);
-                respCourseBatch.put(Constants.BATCH_DETAILS_KEY, respBatchDetailsMap);
-                respCourseDetails.put(courseId, respCourseBatch);
+                processCourseBatchDetailForStats(courseBatchDetail, respCourseDetails);
             }
             response.setResponseCode(HttpStatus.OK);
             response.getResult().put(Constants.COUNT, respCourseDetails.size());
             response.getResult().put(Constants.CONTENT, respCourseDetails.values());
         } catch (Exception e) {
-            String errMsg = String.format("Failed to get the stats for course. Exception: ", e.getMessage());
+            String errMsg = String.format("Failed to get the stats for course. Exception: %s", e.getMessage());
             response.put(Constants.ERROR_MESSAGE, errMsg);
             response.put(Constants.STATUS, HttpStatus.INTERNAL_SERVER_ERROR);
             response.setResponseCode(HttpStatus.INTERNAL_SERVER_ERROR);
             logger.error(errMsg, e);
         }
         return response;
+    }
+
+    private void processCourseBatchDetailForStats(Map<String, Object> courseBatchDetail, Map<String, Object> respCourseDetails) {
+        Date endDate = courseBatchDetail.containsKey(Constants.END_DATE)
+                ? Date.from((Instant) courseBatchDetail.get(Constants.END_DATE))
+                : null;
+        Date todayDate = new Date();
+        if (todayDate.after(endDate)) {
+            return;
+        }
+        String courseId = (String) courseBatchDetail.get(Constants.COURSE_ID_KEY);
+        String batchId = (String) courseBatchDetail.get(Constants.BATCH_ID_KEY);
+        Map<String, Object> respCourseBatch = (Map<String, Object>) respCourseDetails.get(courseId);
+        Map<String, Object> respBatchDetailsMap;
+        if (ObjectUtils.isEmpty(respCourseBatch)) {
+            respCourseBatch = new HashMap<>();
+            respCourseBatch.put(Constants.COURSE_ID, courseId);
+            respBatchDetailsMap = new HashMap<>();
+        } else {
+            respBatchDetailsMap = (Map<String, Object>) respCourseBatch.get(Constants.BATCH_DETAILS_KEY);
+        }
+
+        Map<String, Object> respBatchDetail = new HashMap<>();
+        // Batch is active. Get the batch enrolment details.
+        List<WfStatusEntity> wfEntries = wfStatusRepo.findByServiceNameAndApplicationId(
+                Constants.BLENDED_PROGRAM_SERVICE_NAME, batchId);
+        Map<String, Long> statusCount = wfEntries.stream()
+                .map(WfStatusEntity::getCurrentStatus)
+                .collect(Collectors.groupingBy(status -> status, Collectors.counting()));
+
+        long[] tally = tallyBlendedProgramStatusCounts(statusCount);
+        long newRequestCount = tally[0];
+        long rejectedCount = tally[1];
+        long learnerCount = tally[2];
+
+        respBatchDetail.put(Constants.NEW_REQUEST_COUNT, newRequestCount);
+        respBatchDetail.put(Constants.LEARNER_COUNT, learnerCount);
+        respBatchDetail.put(Constants.REJECTED_COUNT, rejectedCount);
+
+        respCourseBatch.put(Constants.TOTAL_LEARNER_COUNT,
+                ((long) respCourseBatch.getOrDefault(Constants.TOTAL_LEARNER_COUNT, 0l)) + learnerCount);
+        respCourseBatch.put(Constants.TOTAL_NEW_REQUEST_COUNT,
+                ((long) respCourseBatch.getOrDefault(Constants.TOTAL_NEW_REQUEST_COUNT, 0l)) + newRequestCount);
+        respCourseBatch.put(Constants.TOTAL_REJECTED_COUNT,
+                ((long) respCourseBatch.getOrDefault(Constants.TOTAL_REJECTED_COUNT, 0l)) + rejectedCount);
+        respBatchDetailsMap.put(batchId, respBatchDetail);
+        respCourseBatch.put(Constants.BATCH_DETAILS_KEY, respBatchDetailsMap);
+        respCourseDetails.put(courseId, respCourseBatch);
+    }
+
+    private long[] tallyBlendedProgramStatusCounts(Map<String, Long> statusCount) {
+        long newRequestCount = 0;
+        long learnerCount = 0;
+        long rejectedCount = 0;
+        for (Map.Entry<String, Long> entry : statusCount.entrySet()) {
+            switch (entry.getKey()) {
+                case Constants.SEND_FOR_PC_APPROVAL:
+                    newRequestCount = entry.getValue();
+                    break;
+                case Constants.REJECTED:
+                    rejectedCount = entry.getValue();
+                    break;
+                case Constants.APPROVED:
+                    learnerCount = entry.getValue();
+                    break;
+                default:
+                    break;
+            }
+        }
+        return new long[] { newRequestCount, rejectedCount, learnerCount };
     }
 
     private String validateRequest(Map<String, Object> request) {
@@ -530,7 +542,7 @@ public class BPWorkFlowServiceImpl implements BPWorkFlowService {
             return errMsg;
         }
 
-        if (ObjectUtils.isEmpty(((List<String>) requestBody.get(Constants.COURSE_ID_LIST)))) {
+        if (ObjectUtils.isEmpty(requestBody.get(Constants.COURSE_ID_LIST))) {
             errMsg = "Invalid Request. CourseIdList is empty.";
         }
         return errMsg;
@@ -541,7 +553,7 @@ public class BPWorkFlowServiceImpl implements BPWorkFlowService {
                 .findByApplicationId(applicationId);
         wfEntries = wfEntries.stream().filter(wfEntry -> !configuration.getBpBatchFullValidationExcludeStates()
                         .contains(wfEntry.getCurrentStatus()))
-                .collect(Collectors.toList());
+                .toList();
         return wfEntries.size();
     }
 
@@ -558,14 +570,6 @@ public class BPWorkFlowServiceImpl implements BPWorkFlowService {
     public Response adminEnrolBPWorkFlow(String rootOrg, String org, WfRequest wfRequest) {
         Map<String, Object> courseBatchDetails = getCurrentBatchAttributes(wfRequest.getApplicationId(),
                 wfRequest.getCourseId());
-        Map<String, Object> courseDetails = contentReadService.getServiceNameDetails(wfRequest.getCourseId());
-        String serviceName = null;
-        if (courseDetails != null && courseDetails.get("wfApprovalType") != null) {
-            serviceName = (String) courseDetails.get("wfApprovalType");
-        }
-        if (serviceName == null || serviceName.isEmpty()) {
-            serviceName = Constants.BLENDED_PROGRAM_SERVICE_NAME;
-        }
         int totalUserEnrolCount = getTotalUserEnrolCountForBatch(wfRequest.getApplicationId());
         int totalApprovedUserCount = getTotalApprovedUserCount(wfRequest);
         boolean enrolAccess = validateBatchEnrolment(courseBatchDetails, totalApprovedUserCount, totalUserEnrolCount,
@@ -590,7 +594,6 @@ public class BPWorkFlowServiceImpl implements BPWorkFlowService {
                 wfRequest.setBatchName((String) courseBatchDetails.get(Constants.BATCH_NAME));
                 wfRequest.setBatchStartDate((Date) courseBatchDetails.get(Constants.START_DATE));
                 response = saveAdminEnrollUserIntoWfStatus(rootOrg, org, wfRequest);
-               // producer.push(configuration.getWorkFlowNotificationTopic(), wfRequest);
                 producer.push(configuration.getWorkflowApplicationTopic(), wfRequest);
             }
         } else {
@@ -609,6 +612,28 @@ public class BPWorkFlowServiceImpl implements BPWorkFlowService {
      * @param wfRequest - WorkFlow request which needs to be processed.
      * @return - Return the response of success/failure after processing the request.
      */
+    private Response finalizeApplicationStatusAndBuildResponse(WfStatusEntity applicationStatus, WfRequest wfRequest, String wfId, String status) {
+        try {
+            applicationStatus.setUpdateFieldValues(mapper.writeValueAsString(wfRequest.getUpdateFieldValues()));
+        } catch (JsonProcessingException e) {
+            logger.error(String.valueOf(e));
+        }
+        applicationStatus.setDeptName(wfRequest.getDeptName());
+        applicationStatus.setComment(wfRequest.getComment());
+        applicationStatus.setContentId(wfRequest.getCourseId());
+        wfRequest.setWfId(wfId);
+        wfStatusRepo.save(applicationStatus);
+
+        Response response = new Response();
+        HashMap<String, Object> data = new HashMap<>();
+        data.put(Constants.STATUS, status);
+        data.put(Constants.WF_IDS_CONSTANT, wfId);
+        response.put(Constants.MESSAGE, Constants.STATUS_CHANGE_MESSAGE + status);
+        response.put(Constants.DATA, data);
+        response.put(Constants.STATUS, HttpStatus.OK);
+        return response;
+    }
+
     private Response saveAdminEnrollUserIntoWfStatus(String rootOrg, String org, WfRequest wfRequest) {
         validateWfRequest(wfRequest);
         WfStatusEntity applicationStatus = new WfStatusEntity();
@@ -625,26 +650,7 @@ public class BPWorkFlowServiceImpl implements BPWorkFlowService {
         applicationStatus.setOrg(org);
         applicationStatus.setRootOrg(rootOrg);
         applicationStatus.setAdditionalProperties("isNominatedByMdo:"+wfRequest.isNominatedByMdo());
-        try {
-            applicationStatus.setUpdateFieldValues(mapper.writeValueAsString(wfRequest.getUpdateFieldValues()));
-        } catch (JsonProcessingException e) {
-            logger.error(String.valueOf(e));
-        }
-        applicationStatus.setDeptName(wfRequest.getDeptName());
-        applicationStatus.setComment(wfRequest.getComment());
-        applicationStatus.setContentId(wfRequest.getCourseId());
-        wfRequest.setWfId(wfId);
-        wfStatusRepo.save(applicationStatus);
-
-        Response response = new Response();
-        HashMap<String, Object> data = new HashMap<>();
-        data.put(Constants.STATUS, Constants.ADMIN_ENROLL_IS_IN_PROGRESS);
-        data.put(Constants.WF_IDS_CONSTANT, wfId);
-        response.put(Constants.MESSAGE, Constants.STATUS_CHANGE_MESSAGE + Constants.ADMIN_ENROLL_IS_IN_PROGRESS);
-        response.put(Constants.DATA, data);
-        
-               response.put(Constants.STATUS, HttpStatus.OK);
-        return response;
+        return finalizeApplicationStatusAndBuildResponse(applicationStatus, wfRequest, wfId, Constants.ADMIN_ENROLL_IS_IN_PROGRESS);
     }
 
     @Override
@@ -671,8 +677,7 @@ public class BPWorkFlowServiceImpl implements BPWorkFlowService {
     /**
      * @param wfRequest - Validate the fields received in the wfRequest.
      */
-    private void validateWfRequest(WfRequest wfRequest) {
-
+    private void validateCoreWfRequestFields(WfRequest wfRequest) {
         if (StringUtils.isEmpty(wfRequest.getState())) {
             throw new InvalidDataInputException(Constants.STATE_VALIDATION_ERROR);
         }
@@ -689,11 +694,13 @@ public class BPWorkFlowServiceImpl implements BPWorkFlowService {
             throw new InvalidDataInputException(Constants.USER_UUID_VALIDATION_ERROR);
         }
 
-
         if (CollectionUtils.isEmpty(wfRequest.getUpdateFieldValues())) {
             throw new InvalidDataInputException(Constants.FIELD_VALUE_VALIDATION_ERROR);
         }
+    }
 
+    private void validateWfRequest(WfRequest wfRequest) {
+        validateCoreWfRequestFields(wfRequest);
         if (StringUtils.isEmpty(wfRequest.getServiceName())) {
             throw new InvalidDataInputException(Constants.WORKFLOW_SERVICENAME_VALIDATION_ERROR);
         }
@@ -739,7 +746,7 @@ public class BPWorkFlowServiceImpl implements BPWorkFlowService {
      * @return - return a boolean value 'true' is there is conflict of the dates.
      */
     public boolean enrollmentDateValidations(List<Map<String, Object>> enrolledCourseBatchList, Date[] startDate, Date[] endDate) {
-        boolean hasConflict = enrolledCourseBatchList.stream().anyMatch(enrolledCourseBatch -> {
+        return enrolledCourseBatchList.stream().anyMatch(enrolledCourseBatch -> {
             Date startDateValue = Date.from((Instant) enrolledCourseBatch.get(Constants.START_DATE));
             Date endDateValue = Date.from((Instant) enrolledCourseBatch.get(Constants.END_DATE));
 
@@ -755,8 +762,6 @@ public class BPWorkFlowServiceImpl implements BPWorkFlowService {
 
             return false;
         });
-
-        return hasConflict;
     }
 
     /**
@@ -776,7 +781,7 @@ public class BPWorkFlowServiceImpl implements BPWorkFlowService {
         );
         return allEnrollmentDetails.stream()
                 .filter(e -> e != null && e.get(Constants.ACTIVE) != null && (boolean) e.get(Constants.ACTIVE))
-                .collect(Collectors.toList());
+                .toList();
     }
 
     /**
@@ -824,7 +829,6 @@ public class BPWorkFlowServiceImpl implements BPWorkFlowService {
             Map<String, Object> propertyMap = new HashMap<>();
             propertyMap.put(Constants.COURSE_ID, coursesList);
             propertyMap.put(Constants.BATCH_ID, batchidsList);
-            //propertyMap.put(Constants.ENROLLMENT_TYPE, Constants.INVITE_ONLY);
             List<Map<String, Object>> list= cassandraOperation.getRecordsByProperties(
                     Constants.KEYSPACE_SUNBIRD_COURSES,
                     Constants.TABLE_COURSE_BATCH,
@@ -834,10 +838,8 @@ public class BPWorkFlowServiceImpl implements BPWorkFlowService {
 
             // Stream to filter and collect only non-null "endDate" maps
             return list.stream()
-                    .filter(item -> {
-                        return item != null && item.containsKey("end_date") && item.get("end_date") != null;
-                    })
-                    .collect(Collectors.toList());
+                    .filter(item -> item != null && item.containsKey("end_date") && item.get("end_date") != null)
+                    .toList();
         } else {
             return new ArrayList<>();
         }
@@ -863,27 +865,19 @@ public class BPWorkFlowServiceImpl implements BPWorkFlowService {
      */
     @Override
     public void removeEnrolmentDetails(WfRequest wfRequest) {
-        Map<String, Object> courseBatchDetails = getCurrentBatchAttributes(wfRequest.getApplicationId(),
-                wfRequest.getCourseId());
-
-            Map<String, Object> requestBody = new HashMap<>();
-            requestBody.put(Constants.USER_ID, wfRequest.getUserId());
-            requestBody.put(Constants.BATCH_ID, wfRequest.getApplicationId());
-            requestBody.put(Constants.COURSE_ID, wfRequest.getCourseId());
-            Map<String, Object> request = new HashMap<>();
-            request.put(Constants.REQUEST,requestBody);
-            HashMap<String, String> headersValue = new HashMap<>();
-            headersValue.put("Content-Type", "application/json");
+            EnrolmentRequestContext ctx = buildEnrolmentRequestContext(wfRequest);
             try {
                 StringBuilder builder = new StringBuilder(configuration.getCourseServiceHost());
                 builder.append(configuration.getAdminUnEnrolEndPoint());
                 Map<String, Object> enrolResp = (Map<String, Object>) requestServiceImpl
-                        .fetchResultUsingPost(builder, request, Map.class, headersValue);
+                        .fetchResultUsingPost(builder, ctx.request(), Map.class, ctx.headersValue());
                 if (enrolResp != null
                         && "OK".equalsIgnoreCase((String) enrolResp.get(Constants.RESPONSE_CODE))) {
                     logger.info("User un-enrollment success");
+                } else if (enrolResp != null) {
+                    logger.error("user un-enrollment failed {}", ((Map<String, Object>) enrolResp.get(Constants.PARAMS)).get(Constants.ERROR_MESSAGE));
                 } else {
-                    logger.error("user un-enrollment failed" + ((Map<String, Object>) enrolResp.get(Constants.PARAMS)).get(Constants.ERROR_MESSAGE));
+                    logger.error("user un-enrollment failed: no response from course service");
                 }
             } catch (Exception e) {
                 logger.error("Exception while un-enrol user");
@@ -898,8 +892,8 @@ public class BPWorkFlowServiceImpl implements BPWorkFlowService {
     private void handleEnrollmentRequest(WfRequest wfRequest) {
         Map<String, Object> courseDetails = contentReadService.getServiceNameDetails(wfRequest.getCourseId());
         String serviceName = null;
-        if (courseDetails != null && courseDetails.get("wfApprovalType") != null) {
-            serviceName = (String) courseDetails.get("wfApprovalType");
+        if (courseDetails != null && courseDetails.get(Constants.WF_APPROVAL_TYPE) != null) {
+            serviceName = (String) courseDetails.get(Constants.WF_APPROVAL_TYPE);
         }
         if (serviceName == null || serviceName.isEmpty()) {
             serviceName = wfRequest.getServiceName();
@@ -937,30 +931,9 @@ public class BPWorkFlowServiceImpl implements BPWorkFlowService {
      */
     public WorkFlowModel getWorkFlowConfig(String serviceName) {
         try {
-            Map<String, Object> wfConfig;
             StringBuilder uri = new StringBuilder();
-            switch (serviceName) {
-                case Constants.ONE_STEP_PC_APPROVAL:
-                    uri.append(configuration.getLmsServiceHost()).append(configuration.getMultilevelBPEnrolEndPoint()).append(Constants.ONE_STEP_PC_APPROVAL);
-                    break;
-                case Constants.ONE_STEP_MDO_APPROVAL:
-                    uri.append(configuration.getLmsServiceHost()).append(configuration.getMultilevelBPEnrolEndPoint()).append(Constants.ONE_STEP_MDO_APPROVAL);
-                    break;
-                case Constants.TWO_STEP_MDO_AND_PC_APPROVAL:
-                    uri.append(configuration.getLmsServiceHost()).append(configuration.getMultilevelBPEnrolEndPoint()).append(Constants.TWO_STEP_MDO_AND_PC_APPROVAL);
-                    break;
-                case Constants.TWO_STEP_PC_AND_MDO_APPROVAL:
-                    uri.append(configuration.getLmsServiceHost()).append(configuration.getMultilevelBPEnrolEndPoint()).append(Constants.TWO_STEP_PC_AND_MDO_APPROVAL);
-                    break;
-                default:
-                    break;
-            }
-            wfConfig = (Map<String, Object>) requestServiceImpl.fetchResultUsingGet(uri);
-            Map<String, Object> result = (Map<String, Object>) wfConfig.get(Constants.RESULT);
-            Map<String, Object> response = (Map<String, Object>) result.get(Constants.RESPONSE);
-            Map<String, Object> wfStates = mapper.readValue((String) response.get(Constants.VALUE), Map.class);
-            return mapper.convertValue(wfStates, new TypeReference<WorkFlowModel>() {
-            });
+            WorkflowHelperUtil.appendMultilevelEnrolConfigUri(configuration, uri, serviceName);
+            return WorkflowHelperUtil.fetchAndParseWorkFlowConfig(requestServiceImpl, mapper, uri);
         } catch (Exception e) {
             logger.error("Exception occurred while getting work flow config details!");
             throw new ApplicationException(Constants.WORKFLOW_PARSING_ERROR_MESSAGE, e);
@@ -988,24 +961,7 @@ public class BPWorkFlowServiceImpl implements BPWorkFlowService {
         applicationStatus.setLastUpdatedOn(new Date());
         applicationStatus.setOrg(org);
         applicationStatus.setRootOrg(rootOrg);
-        try {
-            applicationStatus.setUpdateFieldValues(mapper.writeValueAsString(wfRequest.getUpdateFieldValues()));
-        } catch (JsonProcessingException e) {
-            logger.error(String.valueOf(e));
-        }
-        applicationStatus.setDeptName(wfRequest.getDeptName());
-        applicationStatus.setComment(wfRequest.getComment());
-        applicationStatus.setContentId(wfRequest.getCourseId());
-        wfRequest.setWfId(wfId);
-        wfStatusRepo.save(applicationStatus);
-        Response response = new Response();
-        HashMap<String, Object> data = new HashMap<>();
-        data.put(Constants.STATUS, Constants.ENROLL_IS_IN_PROGRESS);
-        data.put(Constants.WF_IDS_CONSTANT, wfId);
-        response.put(Constants.MESSAGE, Constants.STATUS_CHANGE_MESSAGE + Constants.ENROLL_IS_IN_PROGRESS);
-        response.put(Constants.DATA, data);
-        response.put(Constants.STATUS, HttpStatus.OK);
-        return response;
+        return finalizeApplicationStatusAndBuildResponse(applicationStatus, wfRequest, wfId, Constants.ENROLL_IS_IN_PROGRESS);
     }
 
     /**
@@ -1036,43 +992,11 @@ public class BPWorkFlowServiceImpl implements BPWorkFlowService {
      * @return Work flow Action
      */
     private WfAction getWfAction(String action, WfStatus wfStatus) {
-        WfAction wfAction = null;
-        if (ObjectUtils.isEmpty(wfStatus.getActions())) {
-            throw new BadRequestException(Constants.WORKFLOW_ACTION_ERROR);
-        }
-        for (WfAction filterAction : wfStatus.getActions()) {
-            if (action.equals(filterAction.getAction())) {
-                wfAction = filterAction;
-            }
-        }
-        if (ObjectUtils.isEmpty(wfAction)) {
-            throw new BadRequestException(Constants.WORKFLOW_ACTION_ERROR);
-        }
-        return wfAction;
+        return WorkflowHelperUtil.getWfAction(action, wfStatus);
     }
 
     private void validateWfRequestMultilevelEnrol(WfRequest wfRequest) {
-
-        if (StringUtils.isEmpty(wfRequest.getState())) {
-            throw new InvalidDataInputException(Constants.STATE_VALIDATION_ERROR);
-        }
-
-        if (StringUtils.isEmpty(wfRequest.getApplicationId())) {
-            throw new InvalidDataInputException(Constants.APPLICATION_ID_VALIDATION_ERROR);
-        }
-
-        if (StringUtils.isEmpty(wfRequest.getActorUserId())) {
-            throw new InvalidDataInputException(Constants.ACTOR_UUID_VALIDATION_ERROR);
-        }
-
-        if (StringUtils.isEmpty(wfRequest.getUserId())) {
-            throw new InvalidDataInputException(Constants.USER_UUID_VALIDATION_ERROR);
-        }
-
-
-        if (CollectionUtils.isEmpty(wfRequest.getUpdateFieldValues())) {
-            throw new InvalidDataInputException(Constants.FIELD_VALUE_VALIDATION_ERROR);
-        }
+        validateCoreWfRequestFields(wfRequest);
     }
 
 
@@ -1176,7 +1100,9 @@ public class BPWorkFlowServiceImpl implements BPWorkFlowService {
         File logFile = new File(csvFilePath);
         if (!logFile.exists()) {
             logFile.getParentFile().mkdirs();
-            logFile.createNewFile();
+            if (!logFile.createNewFile()) {
+                logger.warn("Failed to create log file: {}", csvFilePath);
+            }
         }
         try (FileWriter writer = new FileWriter(csvFilePath)) {
             if (!logs.isEmpty()) {
@@ -1197,7 +1123,7 @@ public class BPWorkFlowServiceImpl implements BPWorkFlowService {
                 }
             }
         } catch (IOException e) {
-            throw new RuntimeException(e);
+            throw new ApplicationException(Constants.WORKFLOW_PARSING_ERROR_MESSAGE, e);
         }
         return logFile;
     }
@@ -1222,7 +1148,7 @@ public class BPWorkFlowServiceImpl implements BPWorkFlowService {
      * @return - ResponseEntity with the result of the operation
      */
     @Override
-    public ResponseEntity<?> loadApprovalDataFromCsv(MultipartFile file, String contentId) throws IOException {
+    public ResponseEntity<Object> loadApprovalDataFromCsv(MultipartFile file, String contentId) throws IOException {
         logger.info("BPWorkFlowServiceImpl::loadApprovalDataFromCsv");
         SBApiResponse response = SBApiResponse.createDefaultResponse(Constants.API_WORKFLOW_LOAD_CSV_BULK_APPROVAL);
         String fileName = file.getOriginalFilename();
@@ -1231,7 +1157,7 @@ public class BPWorkFlowServiceImpl implements BPWorkFlowService {
             response.getParams().setStatus(Constants.FAILED);
             response.getParams().setErrmsg("Invalid file format. Only  CSV (.csv) files are supported.");
             response.setResponseCode(HttpStatus.BAD_REQUEST);
-            return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(response);
+            return ResponseEntity.status(HttpStatus.BAD_REQUEST).<Object>body(response);
         }
         List<String> validationErrors = new ArrayList<>();
         List<Map<String, String>> validRows = validateAndExtractApprovalData(file, validationErrors);
@@ -1240,7 +1166,7 @@ public class BPWorkFlowServiceImpl implements BPWorkFlowService {
             response.getParams().setStatus(Constants.FAILED);
             response.getResult().put("validationErrors", validationErrors);
             response.setResponseCode(HttpStatus.BAD_REQUEST);
-            return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(response);
+            return ResponseEntity.status(HttpStatus.BAD_REQUEST).<Object>body(response);
         }
         List<String[]> updatedRows = new ArrayList<>();
         for (Map<String, String> row : validRows) {
@@ -1317,7 +1243,7 @@ public class BPWorkFlowServiceImpl implements BPWorkFlowService {
                 .map(String::trim)
                 .toList();
         List<String> missingHeaders = expectedHeaders.stream()
-                .filter(expected -> !actualHeaders.stream().anyMatch(actual -> actual.equalsIgnoreCase(expected)))
+                .filter(expected -> actualHeaders.stream().noneMatch(actual -> actual.equalsIgnoreCase(expected)))
                 .toList();
 
         if (!missingHeaders.isEmpty()) {
@@ -1326,8 +1252,8 @@ public class BPWorkFlowServiceImpl implements BPWorkFlowService {
         return actualHeaders;
     }
 
-    private Map<String, String> processDataRow(CSVRecord record, List<String> expectedHeaders, int rowNumber, List<String> errors) {
-        List<String> tokens = record.toList();
+    private Map<String, String> processDataRow(CSVRecord csvRecord, List<String> expectedHeaders, int rowNumber, List<String> errors) {
+        List<String> tokens = csvRecord.toList();
         if (tokens.size() < expectedHeaders.size()) {
             errors.add("Row " + rowNumber + " is incomplete: expected " + expectedHeaders.size() + " columns.");
             return null;
@@ -1342,7 +1268,7 @@ public class BPWorkFlowServiceImpl implements BPWorkFlowService {
             List<String> otherEmptyFields = expectedHeaders.stream()
                     .filter(header -> !header.equals(Constants.ACTION_APPROVE_REJECT) &&
                             (row.get(header) == null || row.get(header).trim().isEmpty()))
-                    .collect(Collectors.toList());
+                    .toList();
         String action = row.get(Constants.ACTION_APPROVE_REJECT);
         if (action == null) {
             errors.add("Row " + rowNumber + " is missing 'action' field.");
@@ -1401,12 +1327,13 @@ public class BPWorkFlowServiceImpl implements BPWorkFlowService {
 
     private String writeUpdatedCsv(MultipartFile originalFile, List<String[]> updatedRows) throws IOException {
         String originalFileName = originalFile.getOriginalFilename();
-        String updatedFileName = originalFileName.replace(".csv", "_updated.csv");
+        String updatedFileName = (originalFileName != null ? originalFileName : "upload.csv").replace(".csv", "_updated.csv");
         File tempFile = new File(System.getProperty("java.io.tmpdir"), updatedFileName);
         try (
                 BufferedWriter writer = Files.newBufferedWriter(tempFile.toPath());
-                CSVPrinter csvPrinter = new CSVPrinter(writer, CSVFormat.DEFAULT
-                        .withHeader(Constants.EMAIL, Constants.USER_NAME, Constants.WF_ID_CONSTANT, Constants.USER_ID, Constants.ACTION_APPROVE_REJECT, Constants.ACTION_UPDATED_NOT_UPDATED, Constants.ERROR))
+                CSVPrinter csvPrinter = new CSVPrinter(writer, CSVFormat.DEFAULT.builder()
+                        .setHeader(Constants.EMAIL, Constants.USER_NAME, Constants.WF_ID_CONSTANT, Constants.USER_ID, Constants.ACTION_APPROVE_REJECT, Constants.ACTION_UPDATED_NOT_UPDATED, Constants.ERROR)
+                        .build())
         ) {
             for (String[] row : updatedRows) {
                 csvPrinter.printRecord((Object[]) row);
@@ -1460,7 +1387,7 @@ public class BPWorkFlowServiceImpl implements BPWorkFlowService {
         updatedRows.add(new String[]{emailId, userName, wfId, userId, action, resultStatus, error});
     }
 
-    private ResponseEntity<?> prepareCsvResponse(MultipartFile file, List<String[]> updatedRows) {
+    private ResponseEntity<Object> prepareCsvResponse(MultipartFile file, List<String[]> updatedRows) {
         File tempFile = null;
         try {
             String updatedFileName = writeUpdatedCsv(file, updatedRows);
@@ -1472,11 +1399,11 @@ public class BPWorkFlowServiceImpl implements BPWorkFlowService {
                     .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=" + tempFile.getName())
                     .contentType(MediaType.parseMediaType("text/csv"))
                     .contentLength(fileContent.length)
-                    .body(resource);
+                    .<Object>body(resource);
         } catch (IOException e) {
             logger.error("Error writing or reading the result CSV", e);
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
-                    .body(new ByteArrayResource("Error generating result CSV file".getBytes()));
+                    .<Object>body(new ByteArrayResource("Error generating result CSV file".getBytes()));
         } finally {
             deleteTempFile(tempFile);
         }
@@ -1487,11 +1414,13 @@ public class BPWorkFlowServiceImpl implements BPWorkFlowService {
     }
 
     private String processApprovalStatus(Response response, String wfId) {
+        String rawResponse;
         try {
-            logger.debug("Raw response: {}", mapper.writeValueAsString(response));
+            rawResponse = mapper.writeValueAsString(response);
         } catch (JsonProcessingException e) {
-            throw new RuntimeException(e);
+            throw new ApplicationException(Constants.WORKFLOW_PARSING_ERROR_MESSAGE, e);
         }
+        logger.debug("Raw response: {}", rawResponse);
         Map<String, Object> result = response.getResult();
         logger.debug("Extracted result: {}", result);
 
@@ -1605,7 +1534,7 @@ public class BPWorkFlowServiceImpl implements BPWorkFlowService {
 
         } catch (Exception e) {
             logger.error("Failed to parse update_field_values JSON: {}", updateFieldValuesJson, e);
-            return null;
+            return Collections.emptyList();
         }
     }
 
@@ -1668,112 +1597,10 @@ public class BPWorkFlowServiceImpl implements BPWorkFlowService {
                         HttpStatus.FORBIDDEN);
             }
 
+            NominationContext nominationContext = new NominationContext(actorUserId, batchId, programId, deptName,
+                    wfApproveType, primaryCategory, incomingRole, rootOrg, org);
             for (String userId : userIds) {
-
-                Map<String, Object> userResponse = new HashMap<>();
-                userResponse.put("userId", userId);
-                List<WfStatusEntity> activeRequests =
-                        wfStatusRepo.findActiveWorkflows(batchId, userId, Boolean.TRUE);
-                boolean blockNewNomination = false;
-                if (CollectionUtils.isNotEmpty(activeRequests)) {
-                    for (WfStatusEntity req : activeRequests) {
-                        String existingRole;
-                        if (StringUtils.isBlank(req.getActorUUID())) {
-                            logger.warn("ActorUUID missing for workflow {}, treating as SELF", req.getWfId());
-                            existingRole = Constants.SELF;
-                        } else {
-                            Map<String, Object> creatorProfile = getUserProfile(req.getActorUUID());
-                            existingRole = extractUserRole(creatorProfile);
-                        }
-
-                        logger.info("Workflow override check - existing={}, incoming={} for userId={}",
-                                existingRole, incomingRole, userId);
-
-                        if (shouldOverride(existingRole, incomingRole)) {
-                            req.setInWorkflow(false);
-                            req.setCurrentStatus("WITHDRAWN");
-                            req.setComment("Superseded by " + incomingRole + " nomination");
-                            req.setLastUpdatedOn(new Date());
-                            wfStatusRepo.save(req);
-                        } else {
-                            logger.info("Skipping nomination - existing approval by {} remains active", existingRole);
-                            userResponse.put(Constants.STATUS, Constants.ALREADY_EXISTS);
-                            processedUsers.add(userResponse);
-                            blockNewNomination = true;
-                            break;
-                        }
-                    }
-                }
-
-                if (blockNewNomination) {
-                    continue;
-                }
-
-                WfRequest wfRequest = new WfRequest();
-                wfRequest.setApplicationId(batchId);
-                wfRequest.setCourseId(programId);
-                wfRequest.setUserId(userId);
-                wfRequest.setActorUserId(actorUserId);
-                wfRequest.setDeptName(deptName);
-                wfRequest.setServiceName(wfApproveType);
-                wfRequest.setUpdateFieldValues(buildUpdateFieldValuesWithFirstName(userId));
-
-                switch (wfApproveType) {
-                    case Constants.ONE_STEP_PC_APPROVAL:
-                    case Constants.TWO_STEP_MDO_AND_PC_APPROVAL:
-                        wfRequest.setState(Constants.SEND_FOR_PC_APPROVAL);
-                        wfRequest.setAction(Constants.APPROVE);
-                        break;
-
-                    case Constants.ONE_STEP_MDO_APPROVAL:
-                    case Constants.TWO_STEP_PC_AND_MDO_APPROVAL:
-                        wfRequest.setState(Constants.SEND_FOR_MDO_APPROVAL);
-                        wfRequest.setAction(Constants.APPROVE);
-                        break;
-
-                    default:
-                        logger.warn("Invalid wfApproveType: {}", wfApproveType);
-                        userResponse.put(Constants.STATUS, Constants.INVALID_APPROVAL_TYPE);
-                        processedUsers.add(userResponse);
-                        continue;
-                }
-
-                Map<String, Object> batchDetailsMap = new HashMap<>();
-                if(StringUtils.isNotEmpty(primaryCategory)) {
-                    batchDetailsMap.put(Constants.PRIMARY_CATEGORY, primaryCategory);
-                }
-                String validationError = validateBatchUserRequestAccess(wfRequest, batchDetailsMap);
-                wfRequest.setBatchName((String) batchDetailsMap.get(Constants.BATCH_NAME));
-                wfRequest.setBatchStartDate((Date) batchDetailsMap.get(Constants.START_DATE));
-
-                if (StringUtils.isNotBlank(validationError)) {
-                    userResponse.put(Constants.STATUS, validationError);
-                    processedUsers.add(userResponse);
-                    continue;
-                }
-
-                if (CollectionUtils.isNotEmpty(getActiveEnrollmentForUserAndCourse(userId, programId))) {
-                    userResponse.put(Constants.STATUS, Constants.ALREADY_EXISTS);
-                    processedUsers.add(userResponse);
-                    continue;
-                }
-
-                if (scheduleConflictCheck(wfRequest)) {
-                    userResponse.put(Constants.STATUS, "SCHEDULE_CONFLICT");
-                    processedUsers.add(userResponse);
-                    continue;
-                }
-                WfStatusEntity entity = persistApprovedStateDirectly(wfRequest, rootOrg, org);
-                wfRequest.setWfId(entity.getWfId());
-                try {
-                    producer.push(configuration.getWorkFlowNotificationTopic(), wfRequest);
-                    producer.push(configuration.getWorkflowApplicationTopic(), wfRequest);
-                } catch (Exception ex) {
-                    logger.error("Kafka publishing failed for userId={}", userId, ex);
-                }
-                userResponse.put("status", Constants.APPROVED);
-                userResponse.put("wfId", entity.getWfId());
-                processedUsers.add(userResponse);
+                processedUsers.add(nominateSingleUser(userId, nominationContext));
             }
 
             response.put(Constants.MESSAGE, "Nomination workflow processing complete");
@@ -1784,6 +1611,112 @@ public class BPWorkFlowServiceImpl implements BPWorkFlowService {
             logger.error("Error processing nomination", e);
             return errorResponse(e.getMessage(), HttpStatus.INTERNAL_SERVER_ERROR);
         }
+    }
+
+    private record NominationContext(String actorUserId, String batchId, String programId, String deptName,
+            String wfApproveType, String primaryCategory, String incomingRole, String rootOrg, String org) {
+    }
+
+    private Map<String, Object> nominateSingleUser(String userId, NominationContext context) {
+        Map<String, Object> userResponse = new HashMap<>();
+        userResponse.put("userId", userId);
+
+        List<WfStatusEntity> activeRequests = wfStatusRepo.findActiveWorkflows(context.batchId(), userId, Boolean.TRUE);
+        if (CollectionUtils.isNotEmpty(activeRequests)
+                && isBlockedByActiveWorkflow(activeRequests, context.incomingRole(), userId, userResponse)) {
+            return userResponse;
+        }
+
+        WfRequest wfRequest = new WfRequest();
+        wfRequest.setApplicationId(context.batchId());
+        wfRequest.setCourseId(context.programId());
+        wfRequest.setUserId(userId);
+        wfRequest.setActorUserId(context.actorUserId());
+        wfRequest.setDeptName(context.deptName());
+        wfRequest.setServiceName(context.wfApproveType());
+        wfRequest.setUpdateFieldValues(buildUpdateFieldValuesWithFirstName(userId));
+
+        switch (context.wfApproveType()) {
+            case Constants.ONE_STEP_PC_APPROVAL, Constants.TWO_STEP_MDO_AND_PC_APPROVAL:
+                wfRequest.setState(Constants.SEND_FOR_PC_APPROVAL);
+                wfRequest.setAction(Constants.APPROVE);
+                break;
+
+            case Constants.ONE_STEP_MDO_APPROVAL, Constants.TWO_STEP_PC_AND_MDO_APPROVAL:
+                wfRequest.setState(Constants.SEND_FOR_MDO_APPROVAL);
+                wfRequest.setAction(Constants.APPROVE);
+                break;
+
+            default:
+                logger.warn("Invalid wfApproveType: {}", context.wfApproveType());
+                userResponse.put(Constants.STATUS, Constants.INVALID_APPROVAL_TYPE);
+                return userResponse;
+        }
+
+        Map<String, Object> batchDetailsMap = new HashMap<>();
+        if (StringUtils.isNotEmpty(context.primaryCategory())) {
+            batchDetailsMap.put(Constants.PRIMARY_CATEGORY, context.primaryCategory());
+        }
+        String validationError = validateBatchUserRequestAccess(wfRequest, batchDetailsMap);
+        wfRequest.setBatchName((String) batchDetailsMap.get(Constants.BATCH_NAME));
+        wfRequest.setBatchStartDate((Date) batchDetailsMap.get(Constants.START_DATE));
+
+        if (StringUtils.isNotBlank(validationError)) {
+            userResponse.put(Constants.STATUS, validationError);
+            return userResponse;
+        }
+
+        if (CollectionUtils.isNotEmpty(getActiveEnrollmentForUserAndCourse(userId, context.programId()))) {
+            userResponse.put(Constants.STATUS, Constants.ALREADY_EXISTS);
+            return userResponse;
+        }
+
+        if (scheduleConflictCheck(wfRequest)) {
+            userResponse.put(Constants.STATUS, "SCHEDULE_CONFLICT");
+            return userResponse;
+        }
+
+        WfStatusEntity entity = persistApprovedStateDirectly(wfRequest, context.rootOrg(), context.org());
+        wfRequest.setWfId(entity.getWfId());
+        try {
+            producer.push(configuration.getWorkFlowNotificationTopic(), wfRequest);
+            producer.push(configuration.getWorkflowApplicationTopic(), wfRequest);
+        } catch (Exception ex) {
+            logger.error("Kafka publishing failed for userId={}", userId, ex);
+        }
+        userResponse.put("status", Constants.APPROVED);
+        userResponse.put("wfId", entity.getWfId());
+        return userResponse;
+    }
+
+    private boolean isBlockedByActiveWorkflow(List<WfStatusEntity> activeRequests, String incomingRole, String userId,
+            Map<String, Object> userResponse) {
+        for (WfStatusEntity req : activeRequests) {
+            String existingRole;
+            if (StringUtils.isBlank(req.getActorUUID())) {
+                logger.warn("ActorUUID missing for workflow {}, treating as SELF", req.getWfId());
+                existingRole = Constants.SELF;
+            } else {
+                Map<String, Object> creatorProfile = getUserProfile(req.getActorUUID());
+                existingRole = extractUserRole(creatorProfile);
+            }
+
+            logger.info("Workflow override check - existing={}, incoming={} for userId={}",
+                    existingRole, incomingRole, userId);
+
+            if (shouldOverride(existingRole, incomingRole)) {
+                req.setInWorkflow(false);
+                req.setCurrentStatus("WITHDRAWN");
+                req.setComment("Superseded by " + incomingRole + " nomination");
+                req.setLastUpdatedOn(new Date());
+                wfStatusRepo.save(req);
+            } else {
+                logger.info("Skipping nomination - existing approval by {} remains active", existingRole);
+                userResponse.put(Constants.STATUS, Constants.ALREADY_EXISTS);
+                return true;
+            }
+        }
+        return false;
     }
 
     List<HashMap<String, Object>> buildUpdateFieldValuesWithFirstName(String userId) {
@@ -1818,17 +1751,7 @@ public class BPWorkFlowServiceImpl implements BPWorkFlowService {
         entity.setComment("Auto-approved via nomination wrapper (PC final)");
         entity.setContentId(wfRequest.getCourseId());
 
-        WfStatusEntity saved = wfStatusRepo.save(entity);
-        return saved;
-    }
-
-    private boolean isExistingWorkflowPresent(String batchId, String userId) {
-        List<WfStatusEntity> existingRecords = wfStatusRepo.findActiveWorkflows(batchId, userId, Boolean.TRUE);
-        boolean exists = CollectionUtils.isNotEmpty(existingRecords);
-        if (exists) {
-            logger.warn("Active workflow already exists for userId: {} batchId: {}", userId, batchId);
-        }
-        return exists;
+        return wfStatusRepo.save(entity);
     }
 
     private String getFirstName(String userId) {
@@ -1860,7 +1783,7 @@ public class BPWorkFlowServiceImpl implements BPWorkFlowService {
                 .filter(e -> e != null
                         && e.get(Constants.ACTIVE) != null
                         && (boolean) e.get(Constants.ACTIVE))
-                .collect(Collectors.toList());
+                .toList();
     }
 
 
@@ -1908,36 +1831,43 @@ public class BPWorkFlowServiceImpl implements BPWorkFlowService {
     private String extractUserRole(Map<String, Object> profile) {
         try {
             List<Map<String, Object>> orgs = (List<Map<String, Object>>) profile.get(Constants.ORGANISATIONS);
-            if (orgs != null) {
-                for (Map<String, Object> org : orgs) {
-                    String role = resolveRoleFromOrg(org);
-                    if (role != null) {
-                        return role;
-                    }
-                }
+            String role = findRoleFromOrganisations(orgs);
+            if (role != null) {
+                return role;
             }
         } catch (Exception e) {
-            logger.warn("Unable to extract user role from profile, defaulting to SELF: {}", e.getMessage());
+            // Profile data shape is unreliable across sources; fall back to SELF role on any parsing issue.
+            logger.debug("Unable to extract user role from profile", e);
         }
 
         return Constants.SELF;
     }
 
+    private String findRoleFromOrganisations(List<Map<String, Object>> orgs) {
+        if (orgs == null) {
+            return null;
+        }
+        for (Map<String, Object> org : orgs) {
+            String role = findRoleFromOrg(org);
+            if (role != null) {
+                return role;
+            }
+        }
+        return null;
+    }
+
     @SuppressWarnings("unchecked")
-    private String resolveRoleFromOrg(Map<String, Object> org) {
+    private String findRoleFromOrg(Map<String, Object> org) {
         List<String> roles = (List<String>) org.get(Constants.ROLES);
         if (CollectionUtils.isEmpty(roles)) {
             return null;
         }
-
         if (roles.contains(Constants.PROGRAM_COORDINATOR) || roles.contains(Constants.BP_PROGRAM_TRAINER)) {
             return Constants.PC;
         }
-
         if (roles.contains(Constants.MDO_ADMIN) || roles.contains(Constants.MDO_LEADER)) {
             return Constants.MDO;
         }
-
         return null;
     }
 
@@ -1970,12 +1900,15 @@ public class BPWorkFlowServiceImpl implements BPWorkFlowService {
 
     private void reverseApprovedRequest(WfRequest wfRequest) {
         WfStatusEntity applicationStatus = wfStatusRepo.findByApplicationIdAndWfId(wfRequest.getApplicationId(), wfRequest.getWfId());
-        if (applicationStatus != null && applicationStatus.getCreatedOn() != null) {
+        if (applicationStatus == null) {
+            return;
+        }
+        if (applicationStatus.getCreatedOn() != null) {
             wfRequest.setCreatedOn(applicationStatus.getCreatedOn().toString());
         }
         applicationStatus.setLastUpdatedOn(new Date());
         applicationStatus.setCurrentStatus(Constants.SEND_FOR_PC_APPROVAL);
-        WfStatusEntity savedEntity = wfStatusRepo.save(applicationStatus);
+        wfStatusRepo.save(applicationStatus);
     }
 
     private boolean isVolunteerUser(String userUUID) {
@@ -2004,7 +1937,7 @@ public class BPWorkFlowServiceImpl implements BPWorkFlowService {
         }
 
         List<String> courseIds = (List<String>) eligibility.get(Constants.COURSEIDS);
-        logger.info("courseIds in orgEligibilityIndex -> " + courseIds.toString());
+        logger.info("courseIds in orgEligibilityIndex -> {}", courseIds);
         return !CollectionUtils.isEmpty(courseIds)
                 && courseIds.contains(courseId);
     }

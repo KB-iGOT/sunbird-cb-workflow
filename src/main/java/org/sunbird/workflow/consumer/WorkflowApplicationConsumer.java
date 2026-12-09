@@ -5,7 +5,6 @@ import org.apache.commons.lang3.StringUtils;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
@@ -19,9 +18,7 @@ import org.sunbird.workflow.config.Constants;
 import org.sunbird.workflow.models.AiAssessmentApprovalEvent;
 import org.sunbird.workflow.models.WfRequest;
 import org.sunbird.workflow.producer.Producer;
-import org.sunbird.workflow.service.Workflowservice;
 import org.sunbird.workflow.service.impl.RequestServiceImpl;
-import org.sunbird.workflow.utils.AccessTokenValidator;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -120,12 +117,7 @@ public class WorkflowApplicationConsumer {
                     configuration.getLmsServiceHost())
                     .append(configuration.getLmsUserSearchEndPoint());
 
-            Map<String, Object> filters = new HashMap<>();
-            filters.put(Constants.USER_ID, userId);
-            Map<String, Object> request = new HashMap<>();
-            request.put(Constants.FILTERS, filters);
-            Map<String, Object> requestBody = new HashMap<>();
-            requestBody.put(Constants.REQUEST, request);
+            Map<String, Object> requestBody = buildUserRolesRequest(userId);
 
             Map<String, Object> response = (Map<String, Object>) requestServiceImpl.fetchResultUsingPost(url, requestBody, Map.class, null);
 
@@ -140,25 +132,42 @@ public class WorkflowApplicationConsumer {
                 List<Map<String, Object>> content = (List<Map<String, Object>>) responseMap
                         .get(Constants.CONTENT);
 
-                if (!CollectionUtils.isEmpty(content)) {
-                    List<Map<String, Object>> organisations = (List<Map<String, Object>>) content
-                            .get(0).get(Constants.ORGANISATIONS);
-
-                    if (!CollectionUtils.isEmpty(organisations)) {
-                        for (Map<String, Object> org : organisations) {
-                            if (rootOrgId.equalsIgnoreCase(
-                                    (String) org.get(Constants.ORGANIZATION_ID))) {
-                                List<String> roles = (List<String>) org.get(Constants.ROLES);
-                                return roles != null ? new ArrayList<>(roles)
-                                        : new ArrayList<>();
-                            }
-                        }
-                    }
-                }
+                return findRolesForOrg(content, rootOrgId);
             }
         } catch (Exception e) {
             logger.error("Error fetching roles for userId: {}, error: {}",
                     userId, e.getMessage(), e);
+        }
+        return new ArrayList<>();
+    }
+
+    private Map<String, Object> buildUserRolesRequest(String userId) {
+        Map<String, Object> filters = new HashMap<>();
+        filters.put(Constants.USER_ID, userId);
+        Map<String, Object> request = new HashMap<>();
+        request.put(Constants.FILTERS, filters);
+        Map<String, Object> requestBody = new HashMap<>();
+        requestBody.put(Constants.REQUEST, request);
+        return requestBody;
+    }
+
+    private List<String> findRolesForOrg(List<Map<String, Object>> content, String rootOrgId) {
+        if (CollectionUtils.isEmpty(content)) {
+            return new ArrayList<>();
+        }
+        List<Map<String, Object>> organisations = (List<Map<String, Object>>) content
+                .get(0).get(Constants.ORGANISATIONS);
+
+        if (CollectionUtils.isEmpty(organisations)) {
+            return new ArrayList<>();
+        }
+        for (Map<String, Object> org : organisations) {
+            if (rootOrgId.equalsIgnoreCase(
+                    (String) org.get(Constants.ORGANIZATION_ID))) {
+                List<String> roles = (List<String>) org.get(Constants.ROLES);
+                return roles != null ? new ArrayList<>(roles)
+                        : new ArrayList<>();
+            }
         }
         return new ArrayList<>();
     }
